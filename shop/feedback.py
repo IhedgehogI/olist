@@ -5,8 +5,9 @@ import pandas as pd
 import torch
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
-from .churn import FEATURES, logistic
 from .common import END, GOLD, OUT, ROOT, gpu, write
+from .contracts import FEATURES
+from .gpu import logistic
 
 
 def outcomes(snapshots):

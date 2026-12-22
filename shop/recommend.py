@@ -7,8 +7,8 @@ from catboost import CatBoostRanker, Pool
 from torch import nn
 from torch.nn.functional import cross_entropy, normalize
 
-from .churn import tensor
 from .common import ASOF, GOLD, OUT, ROOT, SEED, gpu, write
+from .gpu import tensor
 from .lake import ordered_lines
 
 
@@ -27,18 +27,18 @@ def factorize(interactions, d=16):
 
 
 def embeddings(pairs, n, content):
-    source, target = map(lambda a: torch.as_tensor(a, dtype=torch.long, device="cuda"), pairs.T)
+    source, target = (torch.as_tensor(a, dtype=torch.long, device="cuda") for a in pairs.T)
     result = []
-    for tower in [False, True]:
 
-        def encoder():
-            if tower:
-                return nn.Sequential(
-                    nn.Linear(content.size(1), 48), nn.ReLU(), nn.Linear(48, 24)
-                ).cuda()
-            return nn.Embedding(n, 24).cuda()
+    def encoder(use_features: bool):
+        if use_features:
+            return nn.Sequential(
+                nn.Linear(content.size(1), 48), nn.ReLU(), nn.Linear(48, 24)
+            ).cuda()
+        return nn.Embedding(n, 24).cuda()
 
-        left, right = encoder(), encoder()
+    for tower in (False, True):
+        left, right = encoder(tower), encoder(tower)
         opt = torch.optim.Adam([*left.parameters(), *right.parameters()], lr=0.03)
         ids = content if tower else torch.arange(n, device="cuda")
         for _ in range(65):
@@ -162,7 +162,9 @@ def run():
 
         scores = predict(model, rows)
         parts = np.split(scores, np.cumsum(list(map(len, lists)))[:-1])
-        return np.array([np.array(ids)[np.argsort(-sc)[:10]] for ids, sc in zip(lists, parts)])
+        return np.array(
+            [np.array(ids)[np.argsort(-sc)[:10]] for ids, sc in zip(lists, parts, strict=True)]
+        )
 
     ranked = predict([pool(i) for i in range(n)])
     test = get(pairs[pairs.ts >= ASOF - pd.Timedelta(days=60)])
@@ -178,7 +180,7 @@ def run():
     else:
         serving = [allowed[allowed != i] for i in range(n)]
     popular = allowed[np.argsort(-pop[allowed])[:10]]
-    mapping = {pid: list(items[r]) for pid, r in zip(items, serving)}
+    mapping = {pid: list(items[r]) for pid, r in zip(items, serving, strict=True)}
     by_cat = {
         c: mapping[pid]
         for c, pid in cat.reset_index().groupby("category").product_id.first().items()
@@ -201,7 +203,7 @@ def run():
     audience = audience.join(latest[["product_id", "category"]])
     audience["products"] = [
         mapping.get(i, by_cat.get(c, list(items[popular])))
-        for i, c in zip(audience.product_id, audience.category)
+        for i, c in zip(audience.product_id, audience.category, strict=True)
     ]
     audience.drop(columns=["product_id", "category"]).reset_index().to_parquet(
         GOLD / "offers.parquet", index=False

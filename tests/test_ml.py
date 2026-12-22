@@ -7,11 +7,13 @@ import torch
 from fastapi.testclient import TestClient
 
 from shop.api import app
-from shop.churn import FEATURES, snapshot
+from shop.churn import snapshot
 from shop.common import ASOF, GOLD, OUT, gpu
+from shop.contracts import FEATURES
 from shop.demand import design, metrics
 from shop.experiment import curve
-from shop.registry import STORE, allocate, read_state
+from shop.policy import allocate
+from shop.registry import STORE, read_state
 
 
 def test_point_in_time():
@@ -48,7 +50,7 @@ def test_uplift():
 
 
 def test_allocation(monkeypatch):
-    monkeypatch.setattr("shop.registry.group", lambda uid: int(uid != "c"))
+    monkeypatch.setattr("shop.policy.group", lambda uid: int(uid != "c"))
     d = pd.DataFrame(
         dict(
             uid=["a", "b", "c"],
@@ -108,7 +110,7 @@ def test_hillstrom():
 @pytest.mark.e2e
 @pytest.mark.gpu
 def test_online_batch_parity():
-    from shop.churn import FEATURES
+    from shop.contracts import FEATURES
     from shop.online import score
 
     state = read_state()
@@ -134,11 +136,28 @@ def test_rollback(tmp_path, monkeypatch):
     monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)
     with pytest.raises(ValueError, match="no previous"):
         registry.rollback()
-    write(tmp_path / "state.json", dict(previous="A", champion="B"))
+    source = tmp_path / "source"
+    source.mkdir()
+    monkeypatch.setattr(registry, "ROOT", source)
+    for filename in ("scorer.pt", "catboost.cbm"):
+        (source / filename).write_bytes(b"contents")
+    versions = []
+    for name in ("A", "B"):
+        bundle = {"name": name, "model_digest": registry.digest(registry.ROOT)}
+        version = registry.snapshot_id(bundle)
+        registry.save_snapshot(version, bundle)
+        versions.append(version)
+    first, second = versions
+    initial = {"previous": first, "champion": second}
+    write(tmp_path / "state.json", initial)
     registry.rollback()
-    assert registry.read_state() == dict(previous="B", champion="A")
+    assert registry.read_state() == dict(previous=second, champion=first)
     registry.rollback()
-    assert registry.read_state() == dict(previous="A", champion="B")
+    assert registry.read_state() == initial
+    (tmp_path / first / "scorer.pt").write_bytes(b"damaged")
+    with pytest.raises(ValueError, match="Invalid model digest"):
+        registry.rollback()
+    assert registry.read_state() == initial
 
 
 @pytest.mark.e2e
@@ -155,3 +174,56 @@ def test_block_drifted_challenger(tmp_path, monkeypatch):
     registry.register()
     state = registry.read_state()
     assert "champion" not in state and state["challenger"]
+
+
+def test_missing_and_stale_drift_reports_block_release(monkeypatch, tmp_path):
+    from shop import registry
+    from shop.common import write
+
+    monkeypatch.setattr(registry, "OUT", tmp_path)
+    assert registry.promotion_blockers({}, None, "today") == ["Missing drift report"]
+    write(tmp_path / "drift.json", dict(asof="yesterday", flag=False))
+    assert registry.promotion_blockers({}, None, "today") == ["Stale drift report"]
+    write(tmp_path / "drift.json", dict(asof="today", flag=False))
+    current = dict(brier=0.02, roc_auc=0.8)
+    assert not registry.promotion_blockers(current, current, "today")
+    worse = dict(brier=0.03, roc_auc=0.7)
+    assert len(registry.promotion_blockers(worse, current, "today")) == 2
+
+
+def test_exact_budget_and_invalid_costs(monkeypatch):
+    from shop.policy import money
+
+    monkeypatch.setattr("shop.policy.group", lambda _: 1)
+    customers = pd.DataFrame(
+        dict(
+            uid=["a", "b", "c"],
+            products=[["x"]] * 3,
+            risk=[0.5] * 3,
+            cate=[0.02] * 3,
+            cost_brl=[0.1, 0.2, 0.01],
+            net=[0.3, 0.2, 0.1],
+        )
+    )
+    stock = pd.DataFrame(dict(product_id=["x"], available=[5], stock=[6]))
+    offers = allocate(customers, stock, 0.30)
+    assert [key for key, row in offers.items() if row["communicate"]] == ["a", "b"]
+    for value in [-1, 0.009, float("inf"), float("nan")]:
+        with pytest.raises(ValueError, match="nonnegative"):
+            money(value)
+
+
+def test_cumulative_wape_distinguishes_volume_from_timing():
+    from shop.demand import HISTORY, VALIDATION_WINDOWS, WINDOW, backtest
+
+    units = np.zeros((HISTORY, 1))
+    guesses = {}
+    for day in VALIDATION_WINDOWS:
+        units[day] = 1
+        shifted = np.zeros((WINDOW, 1))
+        shifted[1] = 1
+        guesses[day] = {"example": shifted}
+    daily = backtest(units, guesses, cumulative=False)
+    totals = backtest(units, guesses, cumulative=True)
+    assert daily[7]["example"][0]["wape"] == 2
+    assert totals[7]["example"][0]["wape"] == 0

@@ -5,14 +5,14 @@ stages:
     outs: [data/local.duckdb, data/silver/sales]
   risk:
     cmd: python -m shop.churn
-    deps: [data/local.duckdb, shop/churn.py, shop/trees.py, shop/common.py]
+    deps: [data/local.duckdb, shop/churn.py, shop/trees.py, shop/common.py, shop/gpu.py, shop/contracts.py]
     outs: [data/gold/risk.parquet, data/gold/reference.parquet, data/catboost.cbm, data/scorer.pt, data/gold/policy_scores.parquet]
     metrics:
       - reports/churn.json:
           cache: false
   experiment:
     cmd: python -m shop.experiment
-    deps: [data/hillstrom.csv.gz, shop/experiment.py, shop/churn.py, shop/common.py]
+    deps: [data/hillstrom.csv.gz, shop/experiment.py, shop/gpu.py, shop/common.py]
     outs: [data/gold/campaign.parquet, data/gold/targeting.parquet]
     metrics:
       - reports/uplift.json:

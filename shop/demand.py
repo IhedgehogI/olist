@@ -1,3 +1,5 @@
+"""SKU demand. Select, calibrate, evaluate and forecast on disjoint time windows."""
+
 import holidays
 import numpy as np
 import pandas as pd
@@ -5,9 +7,17 @@ import torch
 from catboost import CatBoostRegressor
 from lightgbm import LGBMRegressor
 
-from .churn import light_predict, tensor
 from .common import ASOF, GOLD, OUT, ROOT, SEED, gpu, write
+from .gpu import light_predict, tensor
 from .lake import ordered_lines
+
+HORIZONS = (7, 14, 30)
+WINDOW = max(HORIZONS)
+HISTORY = 395
+SELECTION, CALIBRATION, TEST, FUTURE = range(HISTORY - 3 * WINDOW, HISTORY + 1, WINDOW)
+VALIDATION_WINDOWS = (SELECTION, CALIBRATION, TEST)
+CATALOG_SIZE = 128
+SEASONAL_FEATURE = 7
 
 
 def metrics(y, p):
@@ -22,12 +32,15 @@ def metrics(y, p):
 
 
 def design(q, price, dates, i):
+    """Build a day-major matrix using only observations strictly before i."""
+    if i < 56 or i + WINDOW > len(dates):
+        raise ValueError("Insufficient lag history or forecast dates")
     n = q.shape[1]
     hist = q[i - 56 : i]
     ref = price[i - 1]
     bdays = holidays.Brazil(years=dates.year.unique().tolist())
     x = []
-    for h in range(30):
+    for h in range(WINDOW):
         day = dates[i + h]
         cols = [
             hist[-1],
@@ -66,9 +79,9 @@ def neural(x, y, z):
 
 
 def forecast(q, p, dates, i):
-    ix = list(range(i - 180, i, 10))[:-2]
+    ix = range(i - 180, i - WINDOW + 1, 10)
     x = np.vstack([design(q, p, dates, j) for j in ix])
-    y = np.concatenate([q[j : j + 30].ravel() for j in ix])
+    y = np.concatenate([q[j : j + WINDOW].ravel() for j in ix])
     z = design(q, p, dates, i)
     cat = CatBoostRegressor(
         iterations=70,
@@ -90,22 +103,21 @@ def forecast(q, p, dates, i):
         random_state=SEED,
     ).fit(x, y)
     models = {
-        "SeasonalNaive": tensor(z)[:, 7].cpu().numpy(),
+        "SeasonalNaive": tensor(z)[:, SEASONAL_FEATURE].cpu().numpy(),
         "MLP": neural(x, y, z),
         "LightGBM": light_predict(light, z, False),
         "CatBoost": cat.predict(z, task_type="GPU"),
     }
-    return {k: v.reshape(30, -1).clip(0) for k, v in models.items()}
+    return {k: v.reshape(WINDOW, -1).clip(0) for k, v in models.items()}
 
 
-def run():
-    gpu()
+def prepare_history():
     s = ordered_lines()
-    start = ASOF - pd.Timedelta(days=395)
-    dates = pd.date_range(start, periods=425)
+    start = ASOF - pd.Timedelta(days=HISTORY)
+    dates = pd.date_range(start, periods=HISTORY + WINDOW)
     s = s[(s.ts >= start) & (s.ts < ASOF)].copy()
     s["day"] = s.ts.dt.normalize()
-    ids = s[s.day < ASOF - pd.Timedelta(days=90)].product_id.value_counts().head(128).index
+    ids = s[s.day < dates[SELECTION]].product_id.value_counts().head(CATALOG_SIZE).index
     s = s[s.product_id.isin(ids)]
     q = (
         s.groupby(["day", "product_id"])
@@ -124,18 +136,28 @@ def run():
         .fillna(0)
         .values
     )
-    folds = []
-    for i in [305, 335, 365, 395]:
-        pred = forecast(q, p, dates, i)
-        folds.append(pred)
-    result = {}
-    for h in [7, 14, 30]:
-        result[h] = {}
-        for name in pred:
-            result[h][name] = [
-                metrics(q[j : j + h], f[name][:h]) for f, j in zip(folds[:3], [305, 335, 365])
-            ]
-    winner = min(pred, key=lambda k: result[30][k][0]["wape"])
+    return ids, q, p, dates
+
+
+def backtest(actual, forecasts, *, cumulative: bool):
+    """Keep per-day errors separate from total units needed over each horizon."""
+    results = {}
+    for horizon in HORIZONS:
+        results[horizon] = {}
+        for model in forecasts[SELECTION]:
+            scores = []
+            for origin in VALIDATION_WINDOWS:
+                observed = actual[origin : origin + horizon]
+                predicted = forecasts[origin][model][:horizon]
+                if cumulative:
+                    observed, predicted = observed.sum(axis=0), predicted.sum(axis=0)
+                scores.append(metrics(observed, predicted))
+            results[horizon][model] = scores
+    return results
+
+
+def plan_inventory(ids, actual, forecasts, winner):
+    """Calibrate on the second window. Test outcomes never enter the stock rule."""
     inventory = pd.DataFrame({"product_id": ids})
     stock_file = ROOT / "stock.parquet"
     if stock_file.exists():
@@ -151,14 +173,14 @@ def run():
     else:
         inventory["stock"] = np.nan
     coverage = {}
-    for h in [7, 14, 30]:
-        width = np.quantile(
-            np.abs(q[335 : 335 + h].sum(0) - folds[1][winner][:h].sum(0)), 0.9, method="higher"
-        )
-        coverage[h] = float(
-            np.mean(np.abs(q[365 : 365 + h].sum(0) - folds[2][winner][:h].sum(0)) <= width)
-        )
-        y = pred[winner][:h].sum(0)
+    for h in HORIZONS:
+        calibration = actual[CALIBRATION : CALIBRATION + h].sum(0)
+        residual = calibration - forecasts[CALIBRATION][winner][:h].sum(0)
+        width = np.quantile(np.abs(residual), 0.9, method="higher")
+        observed = actual[TEST : TEST + h].sum(0)
+        estimated = forecasts[TEST][winner][:h].sum(0)
+        coverage[h] = float(np.mean(np.abs(observed - estimated) <= width))
+        y = forecasts[FUTURE][winner][:h].sum(0)
         inventory[f"p{h}"] = y
         inventory[f"low{h}"] = (y - width).clip(0)
         inventory[f"high{h}"] = y + width
@@ -166,6 +188,19 @@ def run():
     inventory["available"] = (inventory.stock - inventory.reserve).clip(lower=0)
     inventory["target_stock"] = np.ceil(inventory.high14).astype(int)
     inventory["reorder"] = (inventory.target_stock - inventory.stock).clip(lower=0)
+    return inventory, coverage
+
+
+def run():
+    gpu()
+    ids, quantities, prices, dates = prepare_history()
+    forecasts = {
+        origin: forecast(quantities, prices, dates, origin)
+        for origin in (*VALIDATION_WINDOWS, FUTURE)
+    }
+    result = backtest(quantities, forecasts, cumulative=False)
+    winner = min(result[WINDOW], key=lambda name: result[WINDOW][name][0]["wape"])
+    inventory, coverage = plan_inventory(ids, quantities, forecasts, winner)
     inventory.to_parquet(GOLD / "inventory.parquet", index=False)
     inventory.to_csv(OUT / "inventory.csv", index=False)
     write(
@@ -174,9 +209,13 @@ def run():
             winner=winner,
             coverage=coverage,
             folds=result,
-            weekday_mean=pd.Series(q[:395].sum(1)).groupby(dates[:395].weekday).mean().tolist(),
-            trend_30d=float(q[365:395].sum() - q[335:365].sum()),
-            stock="observed" if stock_file.exists() else "not provided",
+            cumulative=backtest(quantities, forecasts, cumulative=True),
+            weekday_mean=pd.Series(quantities[:HISTORY].sum(1))
+            .groupby(dates[:HISTORY].weekday)
+            .mean()
+            .tolist(),
+            trend_30d=float(quantities[TEST:FUTURE].sum() - quantities[CALIBRATION:TEST].sum()),
+            stock="observed" if inventory.stock.notna().any() else "not provided",
         ),
     )
 

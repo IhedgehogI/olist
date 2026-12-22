@@ -1,7 +1,9 @@
 {
-  "version": "c4db25cbee78b536",
+  "version": "eca684f16afeb236",
   "rest_grpc_match": true,
   "online_batch_match": true,
+  "ordered_batch_size": 200,
+  "repeat_batch_match": true,
   "source": "Olist",
   "purchase_lines": 110197,
   "gmv_brl": "13221498.11",

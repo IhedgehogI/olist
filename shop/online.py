@@ -3,7 +3,8 @@ from functools import lru_cache
 import torch
 from catboost import CatBoostClassifier
 
-from .churn import FEATURES, light_predict, tensor
+from .contracts import FEATURES
+from .gpu import light_predict, tensor
 from .registry import STORE
 
 

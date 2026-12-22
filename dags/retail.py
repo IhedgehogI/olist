@@ -1,6 +1,6 @@
 import os
 import shlex
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from airflow import DAG
@@ -27,7 +27,7 @@ def dag(name, schedule):
         name,
         schedule=schedule,
         catchup=False,
-        start_date=datetime(2024, 1, 1, tzinfo=timezone.utc),
+        start_date=datetime(2024, 1, 1, tzinfo=UTC),
         max_active_runs=1,
         default_args=defaults,
     )

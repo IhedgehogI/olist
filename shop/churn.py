@@ -10,8 +10,8 @@ from lightgbm import LGBMClassifier
 from sklearn import metrics as m
 
 from .common import ASOF, END, GOLD, OUT, ROOT, SEED, gpu, write
-
-FEATURES = ["recency", "frequency", "monetary", "units", "span", "sp", "weekend"]
+from .contracts import FEATURES
+from .gpu import light_predict, logistic, tensor
 
 
 def snapshot(a, t, label=True):
@@ -48,33 +48,6 @@ def score(y, p, threshold):
         "brier": m.brier_score_loss(y, p),
         "confusion": m.confusion_matrix(y, pred).tolist(),
     }
-
-
-def tensor(x):
-    return torch.as_tensor(np.array(x, copy=True), dtype=torch.float32, device="cuda")
-
-
-def logistic(x, y, test, state=None):
-    a, b = tensor(x), tensor(test)
-    mu, sd = a.mean(0), a.std(0).clamp_min(0.00001)
-    a, b = (a - mu) / sd, (b - mu) / sd
-    net = torch.nn.Linear(a.shape[1], 1, device="cuda")
-    opt = torch.optim.LBFGS(net.parameters(), max_iter=60)
-    target = tensor(y)
-
-    def closure():
-        opt.zero_grad()
-        loss = (
-            torch.nn.functional.binary_cross_entropy_with_logits(net(a).flatten(), target)
-            + 0.00001 * net.weight.square().sum()
-        )
-        loss.backward()
-        return loss
-
-    opt.step(closure)
-    if state is not None:
-        state.update(mean=mu, std=sd, weights=net.weight.detach().T, bias=net.bias.detach())
-    return net(b).flatten().sigmoid().detach().cpu().numpy()
 
 
 def forest(x, y, test, state, trees=48, depth=5):
@@ -165,6 +138,18 @@ def interventional_shap(model, samples, background):
     return out.cpu().numpy()
 
 
+def select_threshold(y, probabilities, *, false_alarm_cost: float = 100.0) -> tuple[float, float]:
+    """Select a policy on validation rows. A missed churn costs one unit."""
+    labels = np.asarray(y)
+
+    def cost(threshold: float) -> float:
+        predicted = probabilities >= threshold
+        return float(np.mean(np.where(predicted, false_alarm_cost * (1 - labels), labels)))
+
+    best = min(np.linspace(0.90, 1, 201), key=cost)
+    return float(best), cost(best)
+
+
 def run():
     gpu()
     con = duckdb.connect(str(ROOT / "local.duckdb"), read_only=True)
@@ -222,13 +207,9 @@ def run():
         )
         val, pt = prob[: len(policy)], prob[len(policy) :]
 
-        # Missed churn costs 1, contacting a would-be returner costs 100.
-        def cost(z):
-            return float(np.mean(np.where(val >= z, 100 * (1 - policy.y), policy.y)))
-
-        threshold = min(np.linspace(0.90, 1, 201), key=cost)
+        threshold, policy_cost = select_threshold(policy.y, val)
         results[name] = dict(
-            score(test.y, pt, threshold), threshold=threshold, policy_cost=cost(threshold)
+            score(test.y, pt, threshold), threshold=threshold, policy_cost=policy_cost
         )
         test[name] = pt
         policy[name] = val
@@ -252,7 +233,7 @@ def run():
             winner=winner,
             metrics=results,
             params=study.best_params,
-            shap_mean_abs=dict(zip(FEATURES, np.abs(shap).mean(0))),
+            shap_mean_abs=dict(zip(FEATURES, np.abs(shap).mean(0), strict=True)),
             baseline=test.y.mean(),
             n=len(test),
             train=len(train),
@@ -260,23 +241,6 @@ def run():
             device=torch.cuda.get_device_name(),
         ),
     )
-
-
-def light_predict(model, x, classification=True):
-    x = tensor(x)
-
-    def tree(t):
-        if "leaf_value" in t:
-            return torch.tensor(t["leaf_value"], device="cuda")
-        return torch.where(
-            x[:, t["split_feature"]] <= t["threshold"],
-            tree(t["left_child"]),
-            tree(t["right_child"]),
-        )
-
-    trees = model if isinstance(model, list) else model.booster_.dump_model()["tree_info"]
-    raw = sum(tree(t["tree_structure"]) for t in trees)
-    return (raw.sigmoid() if classification else raw).cpu().numpy()
 
 
 if __name__ == "__main__":

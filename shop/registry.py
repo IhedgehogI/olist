@@ -1,47 +1,83 @@
+"""Versioned snapshots and release gates. The only mutable pointer is state.json."""
+
+import argparse
 import hashlib
 import json
 import os
 import shutil
-import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from .common import GOLD, OUT, ROOT, group, write
+from .common import GOLD, OUT, ROOT, write
+from .policy import allocate
 
 STORE = ROOT / "registry"
+MODEL_FILES = ("bundle.json", "scorer.pt", "catboost.cbm")
 
 
-def allocate(a, inventory, budget=0.0):
-    """Unverified items are previews only. Never use another merchant's CATE."""
-    balance = inventory.set_index("product_id").available.to_dict()
-    verified = inventory.stock.notna().any()
-    offers = {}
-    a = a.assign(priority=a.net * a.risk)
-    for row in a.sort_values(["priority", "uid"], ascending=[False, True]).itertuples():
-        products = [p for p in row.products if not verified or balance.get(p, 0) > 0]
-        eligible = bool(
-            verified and products and row.net > 0 and row.cost_brl <= budget and budget > 0
-        )
-        arm = group(row.uid) if eligible else None
-        send = eligible and arm == 1
-        if send:
-            balance[products[0]] -= 1
-            budget -= row.cost_brl
-        offers[row.uid] = dict(
-            risk=row.risk,
-            cate=None if pd.isna(row.cate) else row.cate,
-            arm=arm,
-            eligible=eligible,
-            communicate=send,
-            products=products,
-            stock_verified=bool(verified),
-            net_brl=float(row.net) if send else None,
-        )
-    return offers
+def promotion_blockers(metrics: dict, previous: dict | None, cutoff: str) -> list[str]:
+    reasons = []
+    if previous:
+        if metrics["brier"] > previous["brier"] + 0.001:
+            reasons.append("Brier regression")
+        if metrics["roc_auc"] < previous["roc_auc"] - 0.01:
+            reasons.append("ROC-AUC regression")
+    path = OUT / "drift.json"
+    if not path.exists():
+        reasons.append("Missing drift report")
+    else:
+        drift = json.loads(path.read_text())
+        if drift.get("asof") != cutoff:
+            reasons.append("Stale drift report")
+        elif drift.get("flag") is not False:
+            reasons.append("Drift detected")
+    return reasons
 
 
-def register():
+def save_snapshot(version: str, bundle: dict) -> None:
+    """Publish a complete directory before any reader can observe the new pointer."""
+    dest = STORE / version
+    STORE.mkdir(parents=True, exist_ok=True)
+    if dest.exists():
+        validate_snapshot(version)
+        return
+    with TemporaryDirectory(dir=STORE) as work:
+        stage = Path(work)
+        write(stage / "bundle.json", bundle)
+        for name in ("scorer.pt", "catboost.cbm"):
+            shutil.copyfile(ROOT / name, stage / name)
+        if digest(stage) != bundle["model_digest"]:
+            raise ValueError("Scorer changed during release")
+        stage.rename(dest)
+
+
+def digest(directory: Path) -> str:
+    return hashlib.sha256(
+        (directory / "scorer.pt").read_bytes() + (directory / "catboost.cbm").read_bytes()
+    ).hexdigest()
+
+
+def validate_snapshot(version: str) -> None:
+    """Validate the decision payload and both binaries before restoring a version."""
+    path = STORE / version
+    if not all((path / name).is_file() for name in MODEL_FILES):
+        raise ValueError("Incomplete snapshot")
+    snapshot = json.loads((path / "bundle.json").read_text())
+    if digest(path) != snapshot["model_digest"]:
+        raise ValueError("Invalid model digest")
+    if snapshot_id(snapshot) != version:
+        raise ValueError("Invalid decision payload")
+
+
+def snapshot_id(bundle: dict) -> str:
+    return hashlib.sha256(json.dumps(bundle, sort_keys=True, allow_nan=False).encode()).hexdigest()[
+        :16
+    ]
+
+
+def register() -> None:
     report = json.loads((OUT / "churn.json").read_text())
     metrics = report["metrics"][report["winner"]]
     if not (metrics["roc_auc"] >= 0.5 and metrics["brier"] < 0.04):
@@ -53,80 +89,28 @@ def register():
     offers = allocate(audience, inventory, float(os.getenv("BUDGET_BRL", "0")))
     popular = json.loads((GOLD / "popular.json").read_text())
     bundle = dict(offers=offers, popular=popular, metrics=metrics, asof=report["cutoff"])
-    bundle["model_digest"] = hashlib.sha256(
-        (ROOT / "scorer.pt").read_bytes() + (ROOT / "catboost.cbm").read_bytes()
-    ).hexdigest()
-    version = hashlib.sha256(json.dumps(bundle, sort_keys=True).encode()).hexdigest()[:16]
+    bundle["model_digest"] = digest(ROOT)
+    version = snapshot_id(bundle)
     state = read_state()
     current = state.get("champion")
     if current == version:
         return
-    dest = STORE / version
-    dest.mkdir(exist_ok=True, parents=True)
-    write(dest / "bundle.json", bundle)
-    for name in ("catboost.cbm", "scorer.pt"):
-        tmp = dest / (name + ".tmp")
-        shutil.copyfile(ROOT / name, tmp)
-        tmp.replace(dest / name)
-    old = json.loads((STORE / current / "bundle.json").read_text())["metrics"] if current else None
-    improve = not old or (
-        metrics["brier"] <= old["brier"] + 0.001 and metrics["roc_auc"] >= old["roc_auc"] - 0.01
+    save_snapshot(version, bundle)
+    previous = (
+        json.loads((STORE / current / "bundle.json").read_text())["metrics"] if current else None
     )
-    if (OUT / "drift.json").exists():
-        drift = json.loads((OUT / "drift.json").read_text())
-        if drift.get("asof") == report["cutoff"] and drift.get("flag"):
-            improve = False
+    blockers = promotion_blockers(metrics, previous, report["cutoff"])
     state.update(challenger=version)
-    if improve:
+    if not blockers:
         state.update(previous=current, champion=version)
     if os.getenv("MLFLOW_TRACKING_URI"):
-        import mlflow
+        from . import tracking
 
-        mlflow.set_experiment("olist")
-        with mlflow.start_run() as run:
-            mlflow.log_params(
-                {"version": version, "cutoff": report["cutoff"], "algorithm": report["winner"]}
-            )
-            mlflow.log_metrics({k: v for k, v in metrics.items() if isinstance(v, (int, float))})
-            # Log only metrics produced before this release. The business report is built later.
-            for name in (
-                "churn",
-                "drift",
-                "forecast",
-                "recommendations",
-                "uplift",
-                "feedback_model",
-                "quality",
-                "expectations",
-            ):
-                path = OUT / f"{name}.json"
-                if path.exists():
-                    mlflow.log_artifact(str(path), "reports")
-            for name in ("olist.zip.dvc", "hillstrom.dvc"):
-                if Path(name).exists():
-                    mlflow.log_artifact(name, "inputs")
-            mlflow.log_params(
-                {
-                    "device": report["device"],
-                    "train_rows": report["train"],
-                    "optuna": report["params"],
-                }
-            )
-            mlflow.log_artifacts(str(dest), "snapshot")
-            mlflow.pyfunc.log_model(
-                "offers",
-                python_model=OfferModel(),
-                input_example=pd.DataFrame({"uid": ["cold-start"]}),
-                artifacts={"bundle": str(dest / "bundle.json")},
-                pip_requirements=["pandas==2.2.3", "mlflow==2.22.0"],
-                code_paths=["shop"],
-            )
-            record = mlflow.register_model(f"runs:/{run.info.run_id}/offers", "OlistOffers")
-            client = mlflow.MlflowClient()
-            client.set_registered_model_alias("OlistOffers", "challenger", record.version)
-            state.setdefault("mlflow", {})[version] = record.version
-            if improve:
-                client.set_registered_model_alias("OlistOffers", "champion", record.version)
+        versions = state.setdefault("mlflow", {})
+        if version not in versions:
+            versions[version] = tracking.register_candidate(STORE / version, report, OUT)
+        if not blockers:
+            tracking.set_champion(versions[version])
     write(STORE / "state.json", state)
     write(
         OUT / "business.json",
@@ -139,56 +123,38 @@ def register():
             "expected_net_brl": sum(r["net_brl"] or 0 for r in offers.values())
             if audience.cate.notna().any()
             else None,
-            "promoted": improve,
+            "promoted": not blockers,
+            "blockers": blockers,
+            "active_version": state.get("champion"),
         },
     )
 
 
-def read_state():
+def read_state() -> dict:
     path = STORE / "state.json"
     return json.loads(path.read_text()) if path.exists() else {}
 
 
-def rollback():
+def rollback() -> None:
     state = read_state()
     if not state.get("previous"):
         raise ValueError("no previous champion")
-    state["champion"], state["previous"] = state["previous"], state["champion"]
-    if os.getenv("MLFLOW_TRACKING_URI"):
-        import mlflow
+    target = state["previous"]
+    validate_snapshot(target)
+    if state.get("mlflow"):
+        if not os.getenv("MLFLOW_TRACKING_URI"):
+            raise ValueError("Set MLFLOW_TRACKING_URI to switch the registered champion")
+        from . import tracking
 
-        mlflow.MlflowClient().set_registered_model_alias(
-            "OlistOffers", "champion", state["mlflow"][state["champion"]]
-        )
+        tracking.set_champion(state["mlflow"][target])
+    state["champion"], state["previous"] = target, state["champion"]
     write(STORE / "state.json", state)
 
 
-def lookup(bundle, uid):
-    return bundle["offers"].get(
-        uid,
-        dict(
-            risk=None,
-            cate=None,
-            arm=None,
-            stock_verified=False,
-            eligible=False,
-            communicate=False,
-            products=bundle["popular"],
-            net_brl=None,
-        ),
-    )
-
-
-if os.getenv("MLFLOW_TRACKING_URI"):
-    from mlflow.pyfunc import PythonModel
-
-    class OfferModel(PythonModel):
-        def load_context(self, context):
-            self.bundle = json.loads(Path(context.artifacts["bundle"]).read_text())
-
-        def predict(self, context, model_input, params=None):
-            return pd.DataFrame([lookup(self.bundle, x) for x in model_input.uid])
-
-
 if __name__ == "__main__":
-    rollback() if "rollback" in sys.argv else register()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=["register", "rollback"], nargs="?", default="register")
+    if parser.parse_args().command == "rollback":
+        rollback()
+    else:
+        register()

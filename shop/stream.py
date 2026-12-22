@@ -9,8 +9,8 @@ from functools import lru_cache
 import httpx
 import pandas as pd
 
-from .api import Event
-from .common import ROOT, group
+from .common import ROOT
+from .contracts import Event
 
 
 @lru_cache
@@ -33,13 +33,9 @@ def sync():
 
 
 def bronze(rows, key):
-    clean = []
-    for r in rows:
-        row = Event.model_validate({k: v for k, v in r.items() if k != "arm"}).model_dump(
-            mode="json"
-        )
-        row["arm"] = None if row["version"] == "olist" else group(row["uid"])
-        clean.append(row)
+    clean = [
+        Event.model_validate({k: v for k, v in row.items() if k != "arm"}).payload() for row in rows
+    ]
     if not clean:
         return
     df = pd.DataFrame(clean).drop_duplicates("event_id")

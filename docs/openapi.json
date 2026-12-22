@@ -8,7 +8,10 @@
   "paths": {
     "/events": {
       "post": {
-        "summary": "Ingest",
+        "tags": [
+          "События"
+        ],
+        "summary": "Записать одно событие",
         "operationId": "ingest_events_post",
         "requestBody": {
           "content": {
@@ -25,9 +28,64 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Receipt"
+                }
               }
             }
+          },
+          "409": {
+            "description": "Другие данные с тем же event_id"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/events/bulk": {
+      "post": {
+        "tags": [
+          "События"
+        ],
+        "summary": "Записать пакет одной транзакцией",
+        "operationId": "ingest_bulk_events_bulk_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/Event"
+                },
+                "type": "array",
+                "maxItems": 2000,
+                "minItems": 1,
+                "title": "Events"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkReceipt"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Конфликт event_id, весь пакет отменён"
           },
           "422": {
             "description": "Validation Error",
@@ -44,7 +102,10 @@
     },
     "/offers/{uid}": {
       "get": {
-        "summary": "Decide",
+        "tags": [
+          "Прогнозы и предложения"
+        ],
+        "summary": "Получить предложение покупателю",
         "operationId": "decide_offers__uid__get",
         "parameters": [
           {
@@ -85,7 +146,10 @@
     },
     "/batch": {
       "post": {
-        "summary": "Batch",
+        "tags": [
+          "Прогнозы и предложения"
+        ],
+        "summary": "Получить предложения одной версии в порядке запроса",
         "operationId": "batch_batch_post",
         "requestBody": {
           "content": {
@@ -135,58 +199,12 @@
         }
       }
     },
-    "/health": {
-      "get": {
-        "summary": "Health",
-        "operationId": "health_health_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/ready": {
-      "get": {
-        "summary": "Ready",
-        "operationId": "ready_ready_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
-    "/metrics": {
-      "get": {
-        "summary": "Metrics",
-        "operationId": "metrics_metrics_get",
-        "responses": {
-          "200": {
-            "description": "Successful Response",
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            }
-          }
-        }
-      }
-    },
     "/score": {
       "post": {
-        "summary": "Score Customer",
-        "description": "Online CUDA inference from point-in-time features, no order lookup.",
+        "tags": [
+          "Прогнозы и предложения"
+        ],
+        "summary": "Оценить риск отсутствия нового заказа за 30 дней на GPU",
         "operationId": "score_customer_score_post",
         "requestBody": {
           "content": {
@@ -203,7 +221,9 @@
             "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/Score"
+                }
               }
             }
           },
@@ -220,42 +240,57 @@
         }
       }
     },
-    "/events/bulk": {
-      "post": {
-        "summary": "Ingest Bulk",
-        "operationId": "ingest_bulk_events_bulk_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "items": {
-                  "$ref": "#/components/schemas/Event"
-                },
-                "type": "array",
-                "maxItems": 2000,
-                "minItems": 1,
-                "title": "Events"
-              }
-            }
-          },
-          "required": true
-        },
+    "/health": {
+      "get": {
+        "tags": [
+          "Состояние"
+        ],
+        "summary": "Проверить доступность процесса",
+        "operationId": "health_health_get",
         "responses": {
-          "202": {
+          "200": {
             "description": "Successful Response",
             "content": {
               "application/json": {
                 "schema": {}
               }
             }
-          },
-          "422": {
-            "description": "Validation Error",
+          }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "tags": [
+          "Состояние"
+        ],
+        "summary": "Проверить наличие рабочей версии",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
             "content": {
               "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
-                }
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "tags": [
+          "Состояние"
+        ],
+        "summary": "Прочитать счётчики Prometheus",
+        "operationId": "metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
               }
             }
           }
@@ -264,6 +299,9 @@
     },
     "/results": {
       "get": {
+        "tags": [
+          "Аналитика"
+        ],
         "summary": "Показатели заказов и моделей",
         "operationId": "results_results_get",
         "responses": {
@@ -281,6 +319,20 @@
   },
   "components": {
     "schemas": {
+      "BulkReceipt": {
+        "properties": {
+          "inserted": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Inserted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "inserted"
+        ],
+        "title": "BulkReceipt"
+      },
       "Event": {
         "properties": {
           "event_id": {
@@ -330,6 +382,7 @@
           "version": {
             "type": "string",
             "maxLength": 64,
+            "minLength": 1,
             "title": "Version",
             "default": "1"
           }
@@ -513,6 +566,39 @@
           "version"
         ],
         "title": "Offer"
+      },
+      "Receipt": {
+        "properties": {
+          "inserted": {
+            "type": "boolean",
+            "title": "Inserted"
+          }
+        },
+        "type": "object",
+        "required": [
+          "inserted"
+        ],
+        "title": "Receipt"
+      },
+      "Score": {
+        "properties": {
+          "risk": {
+            "type": "number",
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Risk"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "risk",
+          "version"
+        ],
+        "title": "Score"
       },
       "ValidationError": {
         "properties": {

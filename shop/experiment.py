@@ -5,8 +5,8 @@ from scipy import stats
 from statsmodels.stats.power import NormalIndPower
 from statsmodels.stats.proportion import proportion_effectsize
 
-from .churn import tensor
 from .common import GOLD, OUT, ROOT, SEED, gpu, group, write
+from .gpu import tensor
 
 CONTACT_LIMIT = 10000
 
@@ -37,7 +37,7 @@ def fit(x, y, z, classification=True, state=None):
     nn = torch.nn
     net = nn.Sequential(nn.Linear(x.size(1), 24), nn.ReLU(), nn.Linear(24, 1)).cuda()
     opt = torch.optim.AdamW(net.parameters(), lr=0.035)
-    for i in range(90):
+    for _ in range(90):
         v = net(x).ravel()
         loss = (
             nn.functional.binary_cross_entropy_with_logits(v, y)
@@ -151,6 +151,16 @@ def curve(y, t, s, spend=None):
     )
 
 
+def select_reach(validation: pd.DataFrame, population: int) -> tuple[float, float]:
+    """Choose the best affordable percentage, including the option of no contact."""
+    candidates = {0.0: 0.0}
+    for percent in range(1, min(100, CONTACT_LIMIT * 100 // population) + 1):
+        size = percent * len(validation) // 100
+        if size:
+            candidates[percent / 100] = float(validation.incremental_sales.iloc[size - 1])
+    return max(candidates.items(), key=lambda item: item[1])
+
+
 def hillstrom():
     data = pd.read_csv(ROOT / "hillstrom.csv.gz")
     if (
@@ -217,6 +227,7 @@ def run():
         zip(
             fields.columns,
             (a.mean(0) - b.mean(0)) / np.sqrt(0.5 * (a.var(0) + b.var(0))).clip(1e-6),
+            strict=True,
         )
     )
     n = int(len(t) * 0.6)
@@ -228,20 +239,15 @@ def run():
     for name, values in estimates.items():
         pred = values.clamp(-1, 1).cpu().numpy()
         valid = curve(y[n:v], t[n:v], pred[n:v], revenue[n:v])
-        grid = np.arange(0, min(CONTACT_LIMIT / len(t), 1), 0.01)
-
-        def value(fraction):
-            return valid.incremental_sales.iloc[int(fraction * len(valid)) - 1] if fraction else 0.0
-
-        k = max(grid, key=value)
+        k, validation_sales = select_reach(valid, len(t))
         test = curve(y[v:], t[v:], pred[v:], revenue[v:])
         test.loc[(test.index % 10 == 0) | (test.index == len(test) - 1)].to_csv(
             OUT / f"curve_{name}.csv", index=False
         )
-        size = int(k * len(test))
+        size = round(k * 100) * len(test) // 100
         results[name] = dict(
             k=k,
-            validation_sales=value(k),
+            validation_sales=validation_sales,
             auuc=np.trapz(test.gain, test.fraction),
             qini_auc=np.trapz(test.qini - test.fraction * test.qini.iloc[-1], test.fraction),
             uplift_at_k=test.uplift.iloc[size - 1] if k else 0.0,

@@ -33,7 +33,7 @@ def configure(app):
             },
         )
 
-    @app.get("/results", summary="Показатели заказов и моделей")
+    @app.get("/results", tags=["Аналитика"], summary="Показатели заказов и моделей")
     async def results():
         return {
             name: json.loads(path.read_text())

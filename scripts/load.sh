@@ -8,7 +8,7 @@ temp="$(mktemp -d)"
 ln -s "$PWD/data/registry" "$temp/registry"
 .venv/bin/python - <<'PYTHON'
 import pandas as pd
-from shop.churn import FEATURES
+from shop.contracts import FEATURES
 pd.read_parquet("data/gold/risk.parquet",columns=FEATURES).head(500).to_json("data/load_features.json",orient="records")
 PYTHON
 port="$(.venv/bin/python -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',0)); print(s.getsockname()[1])")"
