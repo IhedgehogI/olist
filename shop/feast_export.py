@@ -1,6 +1,7 @@
 import pandas as pd
 
 from .common import GOLD
+from .storage import parquet
 
 
 def run():
@@ -9,8 +10,9 @@ def run():
         columns={"cutoff": "event_timestamp"}
     )
     f["event_timestamp"] = pd.to_datetime(f.event_timestamp, utc=True)
-    f.astype({"recency": "int64", "frequency": "int64", "monetary": "float64"}).to_parquet(
-        GOLD / "feast.parquet", index=False
+    parquet(
+        f.astype({"recency": "int64", "frequency": "int64", "monetary": "float64"}),
+        GOLD / "feast.parquet",
     )
 
 

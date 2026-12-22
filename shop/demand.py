@@ -10,6 +10,7 @@ from lightgbm import LGBMRegressor
 from .common import ASOF, GOLD, OUT, ROOT, SEED, gpu, write
 from .gpu import light_predict, tensor
 from .lake import ordered_lines
+from .storage import parquet
 
 HORIZONS = (7, 14, 30)
 WINDOW = max(HORIZONS)
@@ -201,7 +202,7 @@ def run():
     result = backtest(quantities, forecasts, cumulative=False)
     winner = min(result[WINDOW], key=lambda name: result[WINDOW][name][0]["wape"])
     inventory, coverage = plan_inventory(ids, quantities, forecasts, winner)
-    inventory.to_parquet(GOLD / "inventory.parquet", index=False)
+    parquet(inventory, GOLD / "inventory.parquet")
     inventory.to_csv(OUT / "inventory.csv", index=False)
     write(
         OUT / "forecast.json",

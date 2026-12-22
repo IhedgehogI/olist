@@ -11,6 +11,7 @@ import pandas as pd
 
 from .common import ROOT
 from .contracts import Event
+from .storage import parquet
 
 
 @lru_cache
@@ -43,10 +44,7 @@ def bronze(rows, key):
     df["event_time"] = pd.to_datetime(df.event_time, utc=True, format="mixed")
     for day, g in df.groupby(df.event_time.dt.date):
         path = ROOT / "bronze" / "events" / f"day={day}" / f"{key}.parquet"
-        path.parent.mkdir(exist_ok=True, parents=True)
-        tmp = path.with_suffix(".tmp")
-        g.to_parquet(tmp, index=False, coerce_timestamps="us")
-        tmp.replace(path)
+        parquet(g, path, coerce_timestamps="us")
         upload(path)
 
 

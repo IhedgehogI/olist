@@ -2,10 +2,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 import numpy as np
 import pandas as pd
+
+from .storage import staged_file
 
 ROOT = Path(os.getenv("DATA_DIR", "data"))
 OUT = Path(os.getenv("REPORT_DIR", "reports"))
@@ -27,13 +28,8 @@ def write(path: str | Path, obj: object) -> None:
         allow_nan=False,
         default=lambda value: value.item() if isinstance(value, np.generic) else str(value),
     )
-    with NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.", delete=False) as staged:
-        tmp = Path(staged.name)
-    try:
+    with staged_file(path) as tmp:
         tmp.write_text(payload, encoding="utf-8")
-        tmp.replace(path)
-    finally:
-        tmp.unlink(missing_ok=True)
 
 
 def group(uid: str | int, experiment: str = "offer-1") -> int:

@@ -1,12 +1,13 @@
 import numpy as np
 import pandas as pd
-import torch
 from scipy import stats
 from statsmodels.stats.power import NormalIndPower
 from statsmodels.stats.proportion import proportion_effectsize
 
 from .common import GOLD, OUT, ROOT, SEED, gpu, group, write
 from .gpu import tensor
+from .storage import parquet
+from .uplift import learners
 
 CONTACT_LIMIT = 10000
 
@@ -31,100 +32,6 @@ def report(t, y, pre):
         power_1pp=power.power(h, min(len(a), len(b)), 0.05),
         mde=float(np.sin(np.arcsin(np.sqrt(baseline)) + detectable / 2) ** 2 - baseline),
     )
-
-
-def fit(x, y, z, classification=True, state=None):
-    nn = torch.nn
-    net = nn.Sequential(nn.Linear(x.size(1), 24), nn.ReLU(), nn.Linear(24, 1)).cuda()
-    opt = torch.optim.AdamW(net.parameters(), lr=0.035)
-    for _ in range(90):
-        v = net(x).ravel()
-        loss = (
-            nn.functional.binary_cross_entropy_with_logits(v, y)
-            if classification
-            else (v - y).square().mean()
-        )
-        opt.zero_grad()
-        loss.backward()
-        opt.step()
-    if state is not None:
-        state.update(net.state_dict())
-    v = net(z).ravel().detach()
-    return v.sigmoid() if classification else v
-
-
-def causal_forest(x, t, y, z):
-    # Honest randomized trees. Split and leaf estimation use disjoint subsamples.
-    pred = torch.zeros(len(z), device="cuda")
-
-    def effect(i):
-        a, b = t[i], y[i]
-        return (a * b).sum() / a.sum().clamp_min(1) - ((1 - a) * b).sum() / (1 - a).sum().clamp_min(
-            1
-        )
-
-    def grow(i, j, k, d):
-        if d == 0 or len(i) < 120 or len(j) < 80:
-            pred[k] += effect(j) / 32
-            return
-        col = torch.randint(x.shape[1], (16,), device="cuda")
-        cuts = x[i[torch.randint(len(i), (16,), device="cuda")], col]
-        left = (x[i][:, col] <= cuts).float()
-        count = left.sum(0)
-        a = left.T @ t[i]
-        b = left.T @ (1 - t[i])
-        u = left.T @ (y[i] * t[i])
-        v = left.T @ (y[i] * (1 - t[i]))
-        r = t[i].sum() - a
-        s = (1 - t[i]).sum() - b
-        delta = (
-            u / a
-            - b.new_tensor(1.0) * v / b
-            - ((y[i] * t[i]).sum() - u) / r
-            + ((y[i] * (1 - t[i])).sum() - v) / s
-        )
-        gain = delta.square() * count * (len(i) - count)
-        gain[(torch.stack([a, b, r, s]).amin(0) < 15)] = -1
-        best = gain.argmax()
-        if gain[best] < 0:
-            return grow(i, j, k, 0)
-        f, c = col[best], cuts[best]
-        for side in (True, False):
-            ii = i[(x[i, f] <= c) == side]
-            jj = j[(x[j, f] <= c) == side]
-            kk = k[(z[k, f] <= c) == side]
-            if len(kk):
-                grow(ii, jj, kk, d - 1) if len(jj) > 20 else grow(i, j, kk, 0)
-
-    for _ in range(32):
-        i, j = torch.randperm(len(x), device="cuda").chunk(2)
-        grow(i, j, torch.arange(len(z), device="cuda"), 4)
-    return pred
-
-
-def learners(x, t, y, z):
-    a, b = t == 1, t == 0
-    one = torch.ones((len(z), 1), device="cuda")
-    stacked = torch.cat([torch.cat([z, one], 1), torch.cat([z, 0 * one], 1)])
-    hi, lo = fit(torch.cat([x, t[:, None]], 1), y, stacked).chunk(2)
-    both = torch.cat([x, z])
-    mu1, mu0 = [fit(x[i], y[i], both) for i in (a, b)]
-    cate = mu1[len(x) :] - mu0[len(x) :]
-    m1, m0 = mu1[: len(x)], mu0[: len(x)]
-    xl = 0.5 * (fit(x[a], (y - m0)[a], z, False) + fit(x[b], (m1 - y)[b], z, False))
-    # Two-fold out-of-fold nuisance predictions, known randomization probability 0.5.
-    dr = torch.empty_like(y)
-    for h in [0, 1]:
-        o = torch.arange(len(x), device="cuda") % 2 == h
-        m1, m0 = [fit(x[i & ~o], y[i & ~o], x[o]) for i in (a, b)]
-        dr[o] = m1 - m0 + 2 * t[o] * (y[o] - m1) - 2 * (1 - t[o]) * (y[o] - m0)
-    return {
-        "S": hi - lo,
-        "T": cate,
-        "X": xl,
-        "DR": fit(x, dr, z, False),
-        "CausalForest": causal_forest(x, t, y, z),
-    }
 
 
 def curve(y, t, s, spend=None):
@@ -189,7 +96,7 @@ def run():
         mean_spend=("spend", "mean"),
     )
     summary.to_csv(OUT / "arms.csv")
-    data.to_parquet(GOLD / "campaign.parquet", index=False)
+    parquet(data, GOLD / "campaign.parquet")
     # Predefined comparison. The third arm is descriptive only.
     d = (
         data[data.segment != "Womens E-Mail"]
@@ -261,7 +168,7 @@ def run():
     mask = d.row_id.isin(hold.row_id[hold.selected]).to_numpy()
     if mask.any():
         results[best]["sales_ci_per_person"] = bootstrap(revenue, mask)
-    hold.to_parquet(GOLD / "targeting.parquet", index=False)
+    parquet(hold, GOLD / "targeting.parquet")
     write(
         OUT / "uplift.json",
         dict(

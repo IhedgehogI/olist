@@ -3,7 +3,7 @@ line-length = 100
 target-version = "py311"
 extend-exclude = ["shop/offer_pb2.py","shop/offer_pb2_grpc.py"]
 [tool.ruff.lint]
-select = ["E4","E7","E9","F","I","B","UP","SIM","PERF","PIE","C4"]
+select = ["E4","E7","E9","F","I","B","UP","SIM","PERF","PIE","C4","C901","PLR0912","PLR0915"]
 ignore = ["C408"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]

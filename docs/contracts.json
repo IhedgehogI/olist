@@ -7,7 +7,10 @@
       "customer_city",
       "customer_state"
     ],
-    "file": "olist_customers_dataset.csv"
+    "file": "olist_customers_dataset.csv",
+    "primary_key": [
+      "customer_id"
+    ]
   },
   "geolocation": {
     "columns": [
@@ -29,7 +32,16 @@
       "price",
       "freight_value"
     ],
-    "file": "olist_order_items_dataset.csv"
+    "file": "olist_order_items_dataset.csv",
+    "primary_key": [
+      "order_id",
+      "order_item_id"
+    ],
+    "references": {
+      "order_id": "orders",
+      "product_id": "products",
+      "seller_id": "sellers"
+    }
   },
   "order_payments": {
     "columns": [
@@ -39,7 +51,14 @@
       "payment_installments",
       "payment_value"
     ],
-    "file": "olist_order_payments_dataset.csv"
+    "file": "olist_order_payments_dataset.csv",
+    "primary_key": [
+      "order_id",
+      "payment_sequential"
+    ],
+    "references": {
+      "order_id": "orders"
+    }
   },
   "order_reviews": {
     "columns": [
@@ -51,7 +70,10 @@
       "review_creation_date",
       "review_answer_timestamp"
     ],
-    "file": "olist_order_reviews_dataset.csv"
+    "file": "olist_order_reviews_dataset.csv",
+    "references": {
+      "order_id": "orders"
+    }
   },
   "orders": {
     "columns": [
@@ -64,7 +86,13 @@
       "order_delivered_customer_date",
       "order_estimated_delivery_date"
     ],
-    "file": "olist_orders_dataset.csv"
+    "file": "olist_orders_dataset.csv",
+    "primary_key": [
+      "order_id"
+    ],
+    "references": {
+      "customer_id": "customers"
+    }
   },
   "product_category_name_translation": {
     "columns": [
@@ -85,7 +113,10 @@
       "product_height_cm",
       "product_width_cm"
     ],
-    "file": "olist_products_dataset.csv"
+    "file": "olist_products_dataset.csv",
+    "primary_key": [
+      "product_id"
+    ]
   },
   "sellers": {
     "columns": [
@@ -94,6 +125,9 @@
       "seller_city",
       "seller_state"
     ],
-    "file": "olist_sellers_dataset.csv"
+    "file": "olist_sellers_dataset.csv",
+    "primary_key": [
+      "seller_id"
+    ]
   }
 }

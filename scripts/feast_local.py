@@ -3,6 +3,7 @@
 import os
 from datetime import timedelta
 from pathlib import Path
+from urllib.parse import urlparse
 
 os.environ["FEAST_USAGE"] = "False"
 import pandas as pd
@@ -12,23 +13,25 @@ from feast.repo_config import RepoConfig
 
 
 def main():
+    redis_url = os.getenv("REDIS_URL")
+    if redis_url:
+        endpoint = urlparse(redis_url)
+        if not endpoint.hostname or endpoint.path not in ("", "/", "/0"):
+            raise ValueError("Local Feast requires a Redis host on database 0")
+        online = {
+            "type": "redis",
+            "connection_string": f"{endpoint.hostname}:{endpoint.port or 6379}",
+        }
+    else:
+        online = {"type": "sqlite", "path": "../data/online.db"}
     cfg = RepoConfig(
         project="retail",
         provider="local",
-        registry="../data/feast.local.db",
+        registry="../data/feast.redis.db" if redis_url else "../data/feast.local.db",
         entity_key_serialization_version=3,
-        online_store={"type": "sqlite", "path": "../data/online.db"},
+        online_store=online,
         offline_store={"type": "file"},
     )
-    if os.getenv("REDIS_URL"):
-        cfg = RepoConfig(
-            project="retail",
-            provider="local",
-            registry="../data/feast.redis.db",
-            entity_key_serialization_version=3,
-            online_store={"type": "redis", "connection_string": "127.0.0.1:16379"},
-            offline_store={"type": "file"},
-        )
     cfg.repo_path = Path.cwd()
     store = FeatureStore(config=cfg)
     store.apply([user, profile])

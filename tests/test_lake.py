@@ -136,3 +136,52 @@ def test_funnel_nested():
     assert (f.approved >= f.shipped).all()
     assert (f.shipped >= f.delivered).all()
     assert f.delivered.sum() == 96462
+
+
+def test_invalid_reference_cannot_replace_previous_snapshot(tmp_path, monkeypatch):
+    import json
+
+    from shop import lake
+
+    monkeypatch.setattr(lake, "ROOT", tmp_path)
+    raw = tmp_path / "raw"
+    raw.mkdir()
+    (raw / "orders.csv").write_text("order_id\n1\n")
+    (raw / "items.csv").write_text("order_id\n2\n")
+    contracts = tmp_path / "contracts.json"
+    contracts.write_text(
+        json.dumps(
+            {
+                "orders": {
+                    "columns": ["order_id"],
+                    "file": "orders.csv",
+                    "primary_key": ["order_id"],
+                },
+                "items": {
+                    "columns": ["order_id"],
+                    "file": "items.csv",
+                    "references": {"order_id": "orders"},
+                },
+            }
+        )
+    )
+    monkeypatch.setattr(lake, "CONTRACTS", contracts)
+    previous = tmp_path / "local.duckdb"
+    previous.write_bytes(b"previous")
+    with pytest.raises(ValueError, match=r"items\.order_id -> orders\.order_id"):
+        lake.build()
+    assert previous.read_bytes() == b"previous"
+    assert not (tmp_path / "bronze").exists()
+    assert not list(tmp_path.glob(".snapshot-*"))
+
+
+def test_failed_file_write_preserves_previous_contents(tmp_path):
+    from shop.storage import staged_file
+
+    destination = tmp_path / "snapshot"
+    destination.write_bytes(b"previous")
+    with pytest.raises(OSError, match="interrupted"), staged_file(destination) as staged:
+        staged.write_bytes(b"partial")
+        raise OSError("interrupted")
+    assert destination.read_bytes() == b"previous"
+    assert list(tmp_path.iterdir()) == [destination]

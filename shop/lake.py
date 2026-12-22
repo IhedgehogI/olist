@@ -1,84 +1,63 @@
+"""Build the Olist snapshot in isolation before replacing any live files."""
+
 import json
 import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import duckdb
 import pandas as pd
 
-from .common import GOLD, OUT, ROOT, write
+from .common import OUT, ROOT, write
+from .storage import parquet, publish, staged_file
+
+CONTRACTS = Path("docs/contracts.json")
+MARTS = ("daily", "cohorts", "rfm", "funnel", "monthly", "demand", "price_history")
+CSV_REPORTS = ("daily", "cohorts", "funnel", "monthly")
+POSTCODES = ("customer_zip_code_prefix", "seller_zip_code_prefix", "geolocation_zip_code_prefix")
 
 
-def check(df, key, required):
+def check(df: pd.DataFrame, key: list[str], required: list[str]) -> None:
     if df.empty or df[required].isna().any().any() or df.duplicated(key).any():
         raise ValueError(f"Failed contract {key}")
 
 
-def partition(df, folder, col):
-    for day, g in df.groupby(df[col].dt.strftime("%Y-%m")):
-        p = folder / f"month={day}"
-        p.mkdir(exist_ok=True, parents=True)
-        tmp = p / "data.tmp"
-        g.to_parquet(tmp, index=False)
-        dest = p / "data.parquet"
-        if dest.exists() and dest.read_bytes() == tmp.read_bytes():
-            tmp.unlink()
-        else:
-            tmp.replace(dest)
+def partition(df: pd.DataFrame, folder: Path, col: str) -> None:
+    for month, rows in df.groupby(df[col].dt.strftime("%Y-%m")):
+        parquet(rows, folder / f"month={month}" / "data.parquet")
 
 
-def build():
-    db = duckdb.connect(str(ROOT / "local.duckdb"))
+def load_sources(db: duckdb.DuckDBPyConnection, stage: Path, contracts: dict) -> dict:
     profile = {}
-    for name, spec in json.loads(Path("docs/contracts.json").read_text()).items():
-        file = ROOT / "raw" / spec["file"]
-        df = pd.read_csv(
-            file,
-            dtype={
-                "customer_zip_code_prefix": str,
-                "seller_zip_code_prefix": str,
-                "geolocation_zip_code_prefix": str,
-            },
-        )
-        if list(df) != spec["columns"]:
+    for name, spec in contracts.items():
+        frame = pd.read_csv(ROOT / "raw" / spec["file"], dtype=dict.fromkeys(POSTCODES, str))
+        if list(frame) != spec["columns"]:
             raise ValueError(f"schema drift {name}")
+        if keys := spec.get("primary_key"):
+            check(frame, keys, keys)
         profile[name] = dict(
-            rows=len(df), duplicates=int(df.duplicated().sum()), missing=df.isna().sum().to_dict()
+            rows=len(frame),
+            duplicates=int(frame.duplicated().sum()),
+            missing=frame.isna().sum().to_dict(),
         )
-        bronze = ROOT / "bronze" / name
-        bronze.mkdir(parents=True, exist_ok=True)
-        df.to_parquet(bronze / "snapshot.parquet", index=False)
-        db.execute(f"create or replace table {name} as select * from df")
-    for table, key in [
-        ("orders", "order_id"),
-        ("customers", "customer_id"),
-        ("products", "product_id"),
-        ("sellers", "seller_id"),
-        ("order_items", "order_id,order_item_id"),
-        ("order_payments", "order_id,payment_sequential"),
-    ]:
-        if db.sql(
-            f"select 1 from {table} group by {key} having count(*)>1 limit 1"
-        ).fetchone() or any(
-            db.sql(f"select 1 from {table} where {c} is null limit 1").fetchone()
-            for c in key.split(",")
-        ):
-            raise ValueError(table)
-    for child, parent, key in [
-        ("orders", "customers", "customer_id"),
-        ("order_items", "orders", "order_id"),
-        ("order_items", "products", "product_id"),
-        ("order_items", "sellers", "seller_id"),
-        ("order_payments", "orders", "order_id"),
-        ("order_reviews", "orders", "order_id"),
-    ]:
-        if db.sql(f"select 1 from {child} anti join {parent} using({key}) limit 1").fetchone():
-            raise ValueError(child)
-    db.execute(Path("sql/silver.sql").read_text())
-    lines = db.table("sales").df()
+        parquet(frame, stage / "bronze" / name / "snapshot.parquet")
+        db.from_df(frame).create(name)
+    return profile
+
+
+def validate_references(db: duckdb.DuckDBPyConnection, contracts: dict) -> None:
+    for child, spec in contracts.items():
+        for key, parent in spec.get("references", {}).items():
+            missing = db.sql(f"select 1 from {child} anti join {parent} using({key}) limit 1")
+            if missing.fetchone():
+                raise ValueError(f"Broken reference {child}.{key} -> {parent}.{key}")
+
+
+def sales_profile(lines: pd.DataFrame) -> dict:
     check(lines, ["order_id", "order_item_id"], ["uid", "ts", "price", "product_id"])
     if (lines.price <= 0).any():
-        raise ValueError("price")
-    profile["sales"] = {
+        raise ValueError("Nonpositive price in sales")
+    return {
         "rows": len(lines),
         "users": lines.uid.nunique(),
         "orders": lines.order_id.nunique(),
@@ -88,18 +67,34 @@ def build():
         "price_p999": lines.price.quantile(0.999),
         "price_max": lines.price.max(),
     }
-    profile["statuses"] = dict(
-        db.sql("select order_status,count(*) from orders group by 1").fetchall()
-    )
-    partition(lines, ROOT / "silver" / "sales", "ts")
-    db.execute(Path("sql/gold.sql").read_text())
-    for name in ["daily", "cohorts", "rfm", "funnel", "monthly", "demand", "price_history"]:
-        df = db.table(name).df()
-        df.to_parquet(GOLD / f"{name}.parquet", index=False)
-        if name not in ("rfm", "demand", "price_history"):
-            df.to_csv(OUT / f"{name}.csv", index=False)
+
+
+def build() -> pd.DataFrame:
+    """A failed contract or SQL query leaves the last successful snapshot untouched."""
+    contracts = json.loads(CONTRACTS.read_text())
+    with TemporaryDirectory(dir=ROOT, prefix=".snapshot-") as work:
+        stage = Path(work)
+        with duckdb.connect(str(stage / "local.duckdb")) as db:
+            profile = load_sources(db, stage, contracts)
+            validate_references(db, contracts)
+            db.execute(Path("sql/silver.sql").read_text())
+            lines = db.table("sales").df()
+            profile["sales"] = sales_profile(lines)
+            profile["statuses"] = dict(
+                db.sql("select order_status,count(*) from orders group by 1").fetchall()
+            )
+            partition(lines, stage / "silver" / "sales", "ts")
+            db.execute(Path("sql/gold.sql").read_text())
+            for name in MARTS:
+                parquet(db.table(name).df(), stage / "gold" / f"{name}.parquet")
+
+        for path in stage.rglob("*.parquet"):
+            publish(path, ROOT / path.relative_to(stage), skip_unchanged=True)
+        publish(stage / "local.duckdb", ROOT / "local.duckdb")
+    for name in CSV_REPORTS:
+        with staged_file(OUT / f"{name}.csv") as csv:
+            pd.read_parquet(ROOT / "gold" / f"{name}.parquet").to_csv(csv, index=False)
     write(OUT / "quality.json", profile)
-    db.close()
     return lines
 
 

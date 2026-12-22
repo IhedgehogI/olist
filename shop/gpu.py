@@ -1,7 +1,16 @@
 """Shared CUDA primitives. This module has no training-pipeline dependencies."""
 
+from pathlib import Path
+
 import numpy as np
 import torch
+
+from .storage import staged_file
+
+
+def save_checkpoint(state: dict, destination: Path) -> None:
+    with staged_file(destination) as path, path.open("wb") as handle:
+        torch.save(state, handle)
 
 
 def tensor(x):

@@ -11,7 +11,8 @@ from sklearn import metrics as m
 
 from .common import ASOF, END, GOLD, OUT, ROOT, SEED, gpu, write
 from .contracts import FEATURES
-from .gpu import light_predict, logistic, tensor
+from .gpu import light_predict, logistic, save_checkpoint, tensor
+from .storage import parquet, staged_file
 
 
 def snapshot(a, t, label=True):
@@ -150,16 +151,15 @@ def select_threshold(y, probabilities, *, false_alarm_cost: float = 100.0) -> tu
     return float(best), cost(best)
 
 
-def run():
-    gpu()
-    con = duckdb.connect(str(ROOT / "local.duckdb"), read_only=True)
-    a = con.sql("select * from attempts order by ts").df()
-    con.close()
-    windows = [snapshot(a, ASOF - pd.Timedelta(days=30 * i)) for i in range(8, -1, -1)]
-    train = pd.concat(windows[:-4])
-    tune, cal, policy, test = windows[-4:]
-    x, y = train[FEATURES], train.y
-    combined = pd.concat([cal, policy, test])[FEATURES]
+def temporal_splits():
+    """Keep tuning, calibration, threshold selection and final scoring disjoint in time."""
+    with duckdb.connect(str(ROOT / "local.duckdb"), read_only=True) as db:
+        orders = db.sql("select * from attempts order by ts").df()
+    windows = [snapshot(orders, ASOF - pd.Timedelta(days=30 * i)) for i in range(8, -1, -1)]
+    return pd.concat(windows[:-4]), *windows[-4:]
+
+
+def tune_catboost(x, y, tune):
     optuna.logging.set_verbosity(optuna.logging.WARNING)
     study = optuna.create_study(direction="maximize", sampler=optuna.samplers.TPESampler(seed=SEED))
 
@@ -175,7 +175,11 @@ def run():
         return m.roc_auc_score(tune.y, model.predict_proba(tune[FEATURES], task_type="GPU")[:, 1])
 
     study.optimize(objective, n_trials=4)
-    model = cat(study.best_params).fit(x, y)
+    return study.best_params
+
+
+def fit_candidates(x, y, combined, params):
+    model = cat(params).fit(x, y)
     states = {k: {} for k in ("RandomForest", "Logistic", "LightGBM", "CatBoost")}
     raw = {
         "CatBoost": model.predict_proba(combined, task_type="GPU")[:, 1],
@@ -196,6 +200,11 @@ def run():
     # LightGBM's Python predictor is CPU only. Export its trees to CUDA.
     states["LightGBM"]["trees"] = light.booster_.dump_model()["tree_info"]
     raw["LightGBM"] = light_predict(light, combined)
+    return model, states, raw
+
+
+def calibrate(raw, states, cal, policy, test):
+    """Fit Platt scaling on cal and choose thresholds exclusively on policy."""
     results = {}
     for name, p in raw.items():
         logits = np.log(np.clip(p, 1e-7, 1 - 1e-7) / np.clip(1 - p, 1e-7, 1))[:, None]
@@ -213,26 +222,41 @@ def run():
         )
         test[name] = pt
         policy[name] = val
+    return results
+
+
+def run():
+    gpu()
+    train, tune, cal, policy, test = temporal_splits()
+    x, y = train[FEATURES], train.y
+    params = tune_catboost(x, y, tune)
+    combined = pd.concat([cal, policy, test])[FEATURES]
+    model, states, raw = fit_candidates(x, y, combined, params)
+    results = calibrate(raw, states, cal, policy, test)
     winner = min(results, key=lambda k: results[k]["policy_cost"])
     test["risk"] = test[winner]
-    torch.save(dict(name=winner, state=states[winner]), ROOT / "scorer.pt")
+
     previous = policy.reset_index()[["uid", "cutoff", "y"]]
     previous["risk"] = policy[winner].values
-    previous.to_parquet(GOLD / "policy_scores.parquet", index=False)
     test["error"] = (test.risk >= results[winner]["threshold"]) != test.y
-    test.groupby("state").agg(
+    errors = test.groupby("state").agg(
         n=("y", "size"), actual=("y", "mean"), predicted=("risk", "mean"), errors=("error", "mean")
-    ).to_csv(OUT / "errors.csv")
+    )
     shap = interventional_shap(model, test[FEATURES].iloc[:512], x.sample(16, random_state=SEED))
-    test.reset_index().to_parquet(GOLD / "risk.parquet", index=False)
-    train.reset_index().to_parquet(GOLD / "reference.parquet", index=False)
-    model.save_model(str(ROOT / "catboost.cbm"))
+    parquet(previous, GOLD / "policy_scores.parquet")
+    parquet(test.reset_index(), GOLD / "risk.parquet")
+    parquet(train.reset_index(), GOLD / "reference.parquet")
+    with staged_file(OUT / "errors.csv") as path:
+        errors.to_csv(path)
+    with staged_file(ROOT / "catboost.cbm") as path:
+        model.save_model(str(path))
+    save_checkpoint(dict(name=winner, state=states[winner]), ROOT / "scorer.pt")
     write(
         OUT / "churn.json",
         dict(
             winner=winner,
             metrics=results,
-            params=study.best_params,
+            params=params,
             shap_mean_abs=dict(zip(FEATURES, np.abs(shap).mean(0), strict=True)),
             baseline=test.y.mean(),
             n=len(test),

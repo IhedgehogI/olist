@@ -7,6 +7,7 @@ import pandas as pd
 from scipy.stats import ks_2samp
 
 from .common import GOLD, OUT, write
+from .storage import parquet
 
 
 def run():
@@ -45,7 +46,7 @@ def run():
         report = Report(metrics=[DataDriftPreset()])
         report.run(reference_data=ref[fields], current_data=d[fields])
         report.save_html(str(OUT / "drift.html"))
-    d[["uid", "cutoff", "risk", "y"]].to_parquet(GOLD / "prior_scores.parquet", index=False)
+    parquet(d[["uid", "cutoff", "risk", "y"]], GOLD / "prior_scores.parquet")
     write(OUT / "drift.json", stats)
     if stats["flag"] and os.getenv("ALERT_URL"):
         import httpx

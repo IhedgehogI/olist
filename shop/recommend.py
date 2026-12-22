@@ -1,5 +1,7 @@
 """Basket completion evaluation and stock-aware batch retrieval."""
 
+from dataclasses import dataclass
+
 import numpy as np
 import pandas as pd
 import torch
@@ -10,6 +12,12 @@ from torch.nn.functional import cross_entropy, normalize
 from .common import ASOF, GOLD, OUT, ROOT, SEED, gpu, write
 from .gpu import tensor
 from .lake import ordered_lines
+from .storage import parquet
+from .trees import predict
+
+TOP_K = 10
+CATALOG_LIMIT = 4096
+HOLDOUT = pd.Timedelta(days=60)
 
 
 def factorize(interactions, d=16):
@@ -47,7 +55,8 @@ def embeddings(pairs, n, content):
             opt.zero_grad()
             loss.backward()
             opt.step()
-        result.append((a.detach(), b.detach()))
+        with torch.no_grad():
+            result.append((normalize(left(ids)), normalize(right(ids))))
     return result
 
 
@@ -81,66 +90,89 @@ def evaluate(y, ranked, categories, n):
     )
 
 
-def run():
-    gpu()
-    s = ordered_lines()
-    s = s[s.ts < ASOF].copy()
-    split = ASOF - pd.Timedelta(days=120)
-    base = s[s.ts < split]
-    inv = pd.read_parquet(GOLD / "inventory.parquet")
-    items = pd.Index(base.product_id.value_counts().index[:4096]).union(
-        pd.Index(inv.product_id), sort=False
-    )
-    n = len(items)
-    b = base[base.product_id.isin(items)]
-    cat = b.groupby("product_id").category.first().reindex(items).fillna("unknown")
-    price = np.log1p(b.groupby("product_id").price.median().reindex(items).fillna(0).values)
-    pop = b.groupby("product_id").size().reindex(items).fillna(0).to_numpy()
-    content = tensor(np.c_[pd.get_dummies(cat).values.astype(float), price / 8])
-    matrix = torch.zeros((b.uid.nunique(), n), device="cuda")
-    matrix[pd.factorize(b.uid)[0], items.get_indexer(b.product_id)] = 1
-    als = factorize(matrix)
-    cf = normalize(matrix.T) @ normalize(matrix.T).T
-    baskets = s[s.product_id.isin(items)].drop_duplicates(["order_id", "product_id"]).copy()
-    baskets["src"] = items.get_indexer(baskets.product_id)
-    baskets["dst"] = baskets.groupby("order_id").src.shift(-1)
-    pairs = baskets.dropna(subset=["dst"]).astype({"dst": int})
+@dataclass(frozen=True)
+class Catalog:
+    items: pd.Index
+    categories: pd.Series
+    log_price: np.ndarray
+    popularity: np.ndarray
 
-    def get(rows):
-        return rows[["src", "dst"]].to_numpy()
-
-    train = get(pairs[pairs.ts < split])
-    train = np.vstack([train, train[:, ::-1]])
-    skip, two = embeddings(train, n, content)
-    sims = [
-        cf,
-        als @ als.T,
-        normalize(content) @ normalize(content).T,
-        skip[0] @ skip[1].T,
-        two[0] @ two[1].T,
-    ]
-    sim = torch.stack(sims, -1).cpu().numpy()
-    candidates = [
-        retrieve(a, z, 24)
-        for a, z in [(als, als), skip, two, (normalize(content), normalize(content))]
-    ]
-
-    def pool(i):
-        return sorted(
-            set(np.concatenate([c[i] for c in candidates]).tolist() + list(np.argsort(-pop)[:15]))
-            - {i}
+    @classmethod
+    def from_history(cls, history: pd.DataFrame, inventory: pd.DataFrame):
+        popular = history.product_id.value_counts().index[:CATALOG_LIMIT]
+        items = popular.union(pd.Index(inventory.product_id), sort=False)
+        products = history.groupby("product_id")
+        return cls(
+            items=items,
+            categories=products.category.first().reindex(items).fillna("unknown"),
+            log_price=np.log1p(products.price.median().reindex(items, fill_value=0).to_numpy()),
+            popularity=products.size().reindex(items, fill_value=0).to_numpy(),
         )
 
-    def feats(i, j):
-        return np.c_[sim[i, j], np.log1p(pop[j]), np.abs(price[i] - price[j])]
 
-    rank = get(pairs[(pairs.ts >= split) & (pairs.ts < ASOF - pd.Timedelta(days=60))])
-    xs, ys, groups = [], [], []
-    for idx, (i, target) in enumerate(rank):
-        j = np.array(sorted(set(pool(i) + [target])))
-        xs.append(feats(i, j))
-        ys.extend(j == target)
-        groups.extend([idx] * len(j))
+def basket_pairs(orders: pd.DataFrame, items: pd.Index, asof: pd.Timestamp):
+    """Use adjacent distinct items in order of purchase. Augment training pairs only."""
+    lines = orders.loc[(orders.ts < asof) & orders.product_id.isin(items)]
+    baskets = lines.drop_duplicates(["order_id", "product_id"]).copy()
+    baskets["src"] = items.get_indexer(baskets.product_id)
+    baskets["dst"] = baskets.groupby("order_id").src.shift(-1)
+    pairs = baskets.dropna(subset=["dst"])
+    ids = pairs[["src", "dst"]].to_numpy(dtype=int)
+    train = ids[pairs.ts < asof - 2 * HOLDOUT]
+    ranking = ids[(pairs.ts >= asof - 2 * HOLDOUT) & (pairs.ts < asof - HOLDOUT)]
+    test = ids[pairs.ts >= asof - HOLDOUT]
+    return np.vstack([train, train[:, ::-1]]), ranking, test
+
+
+@dataclass(frozen=True)
+class Retrieval:
+    catalog: Catalog
+    similarities: np.ndarray
+    candidates: list[np.ndarray]
+
+    def features(self, source: int, targets: np.ndarray) -> np.ndarray:
+        price = self.catalog.log_price
+        return np.column_stack(
+            (
+                self.similarities[source, targets],
+                np.log1p(self.catalog.popularity[targets]),
+                np.abs(price[source] - price[targets]),
+            )
+        )
+
+
+def build_retrieval(history: pd.DataFrame, catalog: Catalog, pairs: np.ndarray) -> Retrieval:
+    items = catalog.items
+    lines = history.loc[history.product_id.isin(items)]
+    matrix = torch.zeros((lines.uid.nunique(), len(items)), device="cuda")
+    matrix[pd.factorize(lines.uid)[0], items.get_indexer(lines.product_id)] = 1
+    als = factorize(matrix)
+    users = normalize(matrix.T)
+    collaborative = users @ users.T
+    del matrix, users
+    categories = pd.get_dummies(catalog.categories, dtype=float)
+    content = tensor(np.column_stack((categories, catalog.log_price / 8)))
+    skip, two_tower = embeddings(pairs, len(items), content)
+    content = normalize(content)
+    encoders = [(als, als), (content, content), skip, two_tower]
+    similarities = torch.stack([collaborative, *(a @ b.T for a, b in encoders)], -1)
+    nearest = [retrieve(a, b, min(24, len(items))) for a, b in encoders]
+    popular = np.argsort(-catalog.popularity)[:15]
+    pools = []
+    for source in range(len(items)):
+        ids = np.unique(np.concatenate([popular, *(neighbors[source] for neighbors in nearest)]))
+        pools.append(ids[ids != source])
+    return Retrieval(catalog, similarities.cpu().numpy(), pools)
+
+
+def fit_ranker(retrieval: Retrieval, pairs: np.ndarray) -> CatBoostRanker:
+    rows, labels, groups = [], [], []
+    for group, (source, target) in enumerate(pairs):
+        # Include the positive only in training. Test retrieval remains unassisted.
+        candidates = np.union1d(retrieval.candidates[source], [target])
+        rows.append(retrieval.features(source, candidates))
+        labels.extend(candidates == target)
+        groups.extend([group] * len(candidates))
     model = CatBoostRanker(
         task_type="GPU",
         devices="0",
@@ -153,67 +185,84 @@ def run():
         allow_writing_files=False,
         random_seed=SEED,
     )
-    model.fit(Pool(np.vstack(xs), label=np.array(ys, dtype=int), group_id=groups))
+    model.fit(Pool(np.vstack(rows), label=np.array(labels, dtype=int), group_id=groups))
+    return model
 
-    def predict(lists):
-        rows = np.vstack([feats(i, j) for i, j in enumerate(lists)])
-        # GPU evaluation via symmetric tree leaf indices (ranker Python API is CPU only).
-        from .trees import predict
 
-        scores = predict(model, rows)
-        parts = np.split(scores, np.cumsum(list(map(len, lists)))[:-1])
-        return np.array(
-            [np.array(ids)[np.argsort(-sc)[:10]] for ids, sc in zip(lists, parts, strict=True)]
-        )
+def rank_candidates(model, retrieval: Retrieval, pools: list[np.ndarray]) -> list[np.ndarray]:
+    """Score one CUDA batch, then restore each pool, including empty or short lists."""
+    sizes = [len(pool) for pool in pools]
+    if not any(sizes):
+        return pools
+    rows = np.vstack([retrieval.features(i, pool) for i, pool in enumerate(pools) if len(pool)])
+    scores = predict(model, rows)
+    parts = np.split(scores, np.cumsum(sizes)[:-1])
+    return [pool[np.argsort(-values)[:TOP_K]] for pool, values in zip(pools, parts, strict=True)]
 
-    ranked = predict([pool(i) for i in range(n)])
-    test = get(pairs[pairs.ts >= ASOF - pd.Timedelta(days=60)])
-    metrics = evaluate(test[:, 1], ranked[test[:, 0]], cat.values, n)
-    verified = inv.stock.notna().any()
-    allowed = (
-        items.get_indexer(inv[inv.available > 0].product_id)
-        if verified
-        else items.get_indexer(inv.product_id)
-    )
-    if len(allowed) >= 11:
-        serving = predict([allowed[allowed != i] for i in range(n)])
-    else:
-        serving = [allowed[allowed != i] for i in range(n)]
-    popular = allowed[np.argsort(-pop[allowed])[:10]]
-    mapping = {pid: list(items[r]) for pid, r in zip(items, serving, strict=True)}
-    by_cat = {
-        c: mapping[pid]
-        for c, pid in cat.reset_index().groupby("category").product_id.first().items()
-    }
-    latest = s.drop_duplicates("uid", keep="last").set_index("uid")
+
+def campaign_audience() -> pd.DataFrame:
     audience = pd.read_parquet(GOLD / "risk.parquet", columns=["uid", "risk"]).set_index("uid")
-    if (ROOT / "campaign_estimates.parquet").exists():
-        estimates = pd.read_parquet(ROOT / "campaign_estimates.parquet")
-        if (
-            estimates.uid.duplicated().any()
-            or not estimates.cate.between(-1, 1).all()
-            or (estimates[["margin_brl", "cost_brl"]] < 0).any().any()
-        ):
-            raise ValueError("Invalid Olist campaign estimates")
-        audience = audience.join(estimates.set_index("uid")[["cate", "margin_brl", "cost_brl"]])
-        audience["net"] = audience.cate * audience.margin_brl - audience.cost_brl
-    else:
-        audience["cate"] = audience["net"] = audience["cost_brl"] = np.nan
-    audience.reset_index().to_parquet(GOLD / "audience.parquet", index=False)
-    audience = audience.join(latest[["product_id", "category"]])
-    audience["products"] = [
-        mapping.get(i, by_cat.get(c, list(items[popular])))
-        for i, c in zip(audience.product_id, audience.category, strict=True)
+    path = ROOT / "campaign_estimates.parquet"
+    if not path.exists():
+        return audience.assign(cate=np.nan, net=np.nan, cost_brl=np.nan)
+    estimates = pd.read_parquet(path, columns=["uid", "cate", "margin_brl", "cost_brl"])
+    amounts = estimates[["margin_brl", "cost_brl"]]
+    if (
+        estimates.isna().any().any()
+        or estimates.uid.duplicated().any()
+        or not estimates.cate.between(-1, 1).all()
+        or not np.isfinite(amounts).all().all()
+        or (amounts < 0).any().any()
+    ):
+        raise ValueError("Invalid Olist campaign estimates")
+    audience = audience.join(estimates.set_index("uid"), validate="one_to_one")
+    return audience.assign(net=audience.cate * audience.margin_brl - audience.cost_brl)
+
+
+def export_offers(orders, catalog, serving, allowed):
+    items = catalog.items
+    popular = list(items[allowed[np.argsort(-catalog.popularity[allowed])[:TOP_K]]])
+    mapping = {pid: list(items[row]) for pid, row in zip(items, serving, strict=True)}
+    representatives = catalog.categories.reset_index().groupby("category").product_id.first()
+    by_category = {category: mapping[pid] for category, pid in representatives.items()}
+    latest = orders.drop_duplicates("uid", keep="last").set_index("uid")
+    audience = campaign_audience()
+    buyers = latest.reindex(audience.index)
+    products = [
+        mapping.get(pid, by_category.get(category, popular))
+        for pid, category in zip(buyers.product_id, buyers.category, strict=True)
     ]
-    audience.drop(columns=["product_id", "category"]).reset_index().to_parquet(
-        GOLD / "offers.parquet", index=False
+    parquet(audience.reset_index(), GOLD / "audience.parquet")
+    parquet(audience.assign(products=products).reset_index(), GOLD / "offers.parquet")
+    write(GOLD / "popular.json", popular)
+
+
+def run():
+    gpu()
+    orders = ordered_lines()
+    orders = orders[orders.ts < ASOF]
+    history = orders[orders.ts < ASOF - 2 * HOLDOUT]
+    inventory = pd.read_parquet(GOLD / "inventory.parquet")
+    catalog = Catalog.from_history(history, inventory)
+    train, rank, test = basket_pairs(orders, catalog.items, ASOF)
+    retrieval = build_retrieval(history, catalog, train)
+    model = fit_ranker(retrieval, rank)
+    ranked = np.stack(rank_candidates(model, retrieval, retrieval.candidates))
+    metrics = evaluate(
+        test[:, 1], ranked[test[:, 0]], catalog.categories.values, len(catalog.items)
     )
-    write(GOLD / "popular.json", list(items[popular]))
+
+    verified = inventory.stock.notna().any()
+    eligible = inventory[inventory.available > 0] if verified else inventory
+    allowed = catalog.items.get_indexer(eligible.product_id)
+    pools = [allowed[allowed != i] for i in range(len(catalog.items))]
+    serving = rank_candidates(model, retrieval, pools)
+    export_offers(orders, catalog, serving, allowed)
     write(
         OUT / "recommendations.json",
         dict(
             metrics=metrics,
-            catalog=n,
+            catalog=len(catalog.items),
             train_pairs=len(train),
             ranking_pairs=len(rank),
             verified_stock=bool(verified),

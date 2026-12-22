@@ -2,12 +2,12 @@
 
 import duckdb
 import pandas as pd
-import torch
 from sklearn.metrics import average_precision_score, brier_score_loss, roc_auc_score
 
 from .common import END, GOLD, OUT, ROOT, gpu, write
 from .contracts import FEATURES
-from .gpu import logistic
+from .gpu import logistic, save_checkpoint
+from .storage import parquet
 
 
 def outcomes(snapshots):
@@ -50,8 +50,8 @@ def run():
         raise ValueError("Missing purchase outcomes")
     state = {}
     p = logistic(train[FEATURES], train.repeat, test[FEATURES], state)
-    torch.save(state, ROOT / "repeat.pt")
-    labels.to_parquet(GOLD / "repeat_labels.parquet", index=False)
+    save_checkpoint(state, ROOT / "repeat.pt")
+    parquet(labels, GOLD / "repeat_labels.parquet")
     write(
         OUT / "feedback_model.json",
         dict(

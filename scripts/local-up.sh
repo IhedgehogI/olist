@@ -19,10 +19,8 @@ python -m shop.init_services
 bash scripts/start-service.sh api grpc consumer mlflow
 curl -fsS --retry 30 --retry-delay 2 --retry-connrefused "$API_URL/ready"
 python -m shop.stream generate
-python -m shop.stream sync
-python -m shop.warehouse
-(cd dbt && ../.venv-dbt/bin/dbt build --profiles-dir . && ../.venv-dbt/bin/dbt docs generate --profiles-dir .)
-(cd features && PYTHONPATH=. ../.venv-feast/bin/python ../scripts/feast_local.py)
+bash scripts/stage.sh publish
+bash scripts/stage.sh feast
 if ! systemctl --user is-active --quiet olist-superset; then bash scripts/bi-init.sh; fi
 if ! systemctl --user is-active --quiet olist-airflow; then bash scripts/airflow-init.sh; fi
 bash scripts/start-service.sh scheduler

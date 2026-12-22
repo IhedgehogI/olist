@@ -2,6 +2,7 @@ import os
 import sys
 
 from .common import GOLD, ROOT
+from .storage import parquet
 
 
 def run():
@@ -39,18 +40,20 @@ def run():
             "overwrite"
         ).parquet(str(dest))
         all_events = s.read.parquet(str(dest)).dropDuplicates(["event_id"]).cache()
-        all_events.groupBy("day", "arm", "version").agg(
+        daily = all_events.groupBy("day", "arm", "version").agg(
             f.countDistinct("uid").alias("users"),
             *[
                 f.countDistinct(f.when(f.col("kind") == k, f.col("uid"))).alias(k)
                 for k in ["view", "cart", "exposure", "purchase", "unsubscribe"]
             ],
             f.sum("amount").alias("amount"),
-        ).toPandas().to_parquet(GOLD / "events_daily.parquet", index=False)
-        all_events.groupBy("uid", "arm", "version").agg(
+        )
+        parquet(daily.toPandas(), GOLD / "events_daily.parquet")
+        feedback = all_events.groupBy("uid", "arm", "version").agg(
             f.min(f.when(f.col("kind") == "exposure", f.col("event_time"))).alias("assigned"),
             f.max(f.when(f.col("kind") == "purchase", f.col("event_time"))).alias("last_purchase"),
-        ).toPandas().to_parquet(GOLD / "feedback.parquet", index=False)
+        )
+        parquet(feedback.toPandas(), GOLD / "feedback.parquet")
         all_events.unpersist()
     finally:
         s.stop()
