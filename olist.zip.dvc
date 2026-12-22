@@ -1,0 +1,5 @@
+outs:
+- md5: f2f3704ec08d55ef94fc2887bdc96472
+  size: 44717580
+  hash: md5
+  path: data/olist.zip

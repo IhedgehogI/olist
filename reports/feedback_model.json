@@ -1,0 +1,10 @@
+{
+  "target": "another order placed in next 30 days and ultimately delivered",
+  "model": "CUDA logistic regression",
+  "train": 92939,
+  "test": 18508,
+  "observed": 66,
+  "roc_auc": 0.6843823223012031,
+  "pr_auc": 0.024508123950202,
+  "brier": 0.0035340890055481984
+}

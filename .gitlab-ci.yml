@@ -1,0 +1,36 @@
+stages: [check, training, package]
+variables:
+  DO_NOT_TRACK: '1'
+  PIP_DISABLE_PIP_VERSION_CHECK: '1'
+static:
+  stage: check
+  image: python:3.11
+  script:
+    - pip install ruff==0.17.4
+    - ruff check .
+    - ruff format --check .
+    - python -m compileall -q shop dags features
+templates:
+  stage: check
+  image:
+    name: alpine/helm:3.17.3
+    entrypoint: [""]
+  script:
+    - helm lint infra/helm
+    - helm template retail infra/helm | diff - infra/kubernetes.yaml
+gpu:
+  stage: training
+  tags: [local-nvidia]
+  script:
+    - bash scripts/setup.sh
+    - source .venv/bin/activate
+    - bash scripts/demo.sh
+container:
+  stage: package
+  tags: [local-docker]
+  script:
+    - bash scripts/env.sh
+    - docker compose --profile '*' config -q
+    - docker build --target gpu -t olist-gpu:local .
+    - docker build --target service -t olist-service:local .
+  when: manual

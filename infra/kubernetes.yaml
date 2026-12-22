@@ -1,0 +1,112 @@
+---
+# Source: retail-api/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: retail-api
+spec:
+  type: ClusterIP
+  selector: {app: retail-api}
+  ports:
+    - port: 8000
+---
+# Source: retail-api/templates/services.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: retail-grpc
+spec:
+  type: ClusterIP
+  selector: {app: retail-grpc}
+  ports:
+    - port: 50051
+---
+# Source: retail-api/templates/services.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retail-api
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: retail-api}
+  template:
+    metadata:
+      labels: {app: retail-api}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      containers:
+        - name: api
+          image: "olist-gpu:local"
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef: {name: retail-connections}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits:
+              cpu: "2"
+              memory: 3Gi
+              nvidia.com/gpu: 1
+          ports: [{name: http, containerPort: 8000}]
+          livenessProbe: {httpGet: {path: /health, port: http}, initialDelaySeconds: 20}
+          readinessProbe: {httpGet: {path: /ready, port: http}, initialDelaySeconds: 5}
+          volumeMounts:
+            - {name: data, mountPath: /app/data, readOnly: true}
+            - {name: log, mountPath: /app/data/logs}
+            - {name: reports, mountPath: /app/reports}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: retail-data}
+        - name: log
+          emptyDir: {}
+        - name: reports
+          emptyDir: {}
+---
+# Source: retail-api/templates/services.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: retail-grpc
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: retail-grpc}
+  template:
+    metadata:
+      labels: {app: retail-grpc}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      containers:
+        - name: grpc
+          image: "olist-service:local"
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef: {name: retail-connections}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits:
+              cpu: "2"
+              memory: 3Gi
+          command: [python, -m, shop.grpc_server]
+          env: [{name: GRPC_BIND, value: "[::]:50051"}]
+          ports: [{name: grpc, containerPort: 50051}]
+          readinessProbe: {tcpSocket: {port: grpc}}
+          volumeMounts:
+            - {name: data, mountPath: /app/data, readOnly: true}
+            - {name: log, mountPath: /app/data/logs}
+            - {name: reports, mountPath: /app/reports}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: retail-data}
+        - name: log
+          emptyDir: {}
+        - name: reports
+          emptyDir: {}

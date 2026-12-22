@@ -1,0 +1,15 @@
+groups:
+  - name: retail
+    rules:
+      - alert: ApiDown
+        expr: up{job="offers"} == 0
+        for: 2m
+      - alert: ErrorRatio
+        expr: sum(rate(retail_requests_total{status=~"5.."}[5m])) / sum(rate(retail_requests_total[5m])) > 0.01
+        for: 5m
+      - alert: SlowOffer
+        expr: histogram_quantile(0.95,sum by (le) (rate(retail_latency_seconds_bucket{route=~"/offers/.*"}[5m]))) > 0.20
+        for: 10m
+      - alert: ModelDrift
+        expr: retail_model_drift == 1
+        for: 1m

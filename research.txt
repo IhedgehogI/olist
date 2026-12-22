@@ -1,0 +1,8 @@
+-r requirements.txt
+faiss-gpu-cu12==1.10.0
+prophet==1.1.7
+cmdstanpy==1.2.5
+gensim==4.3.3
+econml==0.16.0
+shap==0.48.0
+torch==2.6.0

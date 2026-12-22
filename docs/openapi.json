@@ -1,0 +1,552 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Olist Decisions",
+    "version": "1.0",
+    "description": "Откройте **POST /score**, нажмите **Try it out** и **Execute**, чтобы получить прогноз на GPU. Пример заполнен признаками покупателя Olist. В **GET /offers/{uid}** доступна выдача для этого же клиента.\n\n[Метрики и результаты](/results) · [Продажи Olist и Qini Hillstrom](/overview.png)\n\nБез подтверждённых остатков и эффекта кампании у Olist предложения доступны только для просмотра."
+  },
+  "paths": {
+    "/events": {
+      "post": {
+        "summary": "Ingest",
+        "operationId": "ingest_events_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Event"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/offers/{uid}": {
+      "get": {
+        "summary": "Decide",
+        "operationId": "decide_offers__uid__get",
+        "parameters": [
+          {
+            "name": "uid",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+              "title": "Uid"
+            },
+            "example": "0000366f3b9a7992bf8c76cfdf3221e2"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Offer"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/batch": {
+      "post": {
+        "summary": "Batch",
+        "operationId": "batch_batch_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                },
+                "type": "array",
+                "maxItems": 200,
+                "minItems": 1,
+                "title": "Uids"
+              },
+              "example": [
+                "0000366f3b9a7992bf8c76cfdf3221e2"
+              ]
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/Offer"
+                  },
+                  "type": "array",
+                  "title": "Response Batch Batch Post"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "summary": "Health",
+        "operationId": "health_health_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ready": {
+      "get": {
+        "summary": "Ready",
+        "operationId": "ready_ready_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/metrics": {
+      "get": {
+        "summary": "Metrics",
+        "operationId": "metrics_metrics_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    },
+    "/score": {
+      "post": {
+        "summary": "Score Customer",
+        "description": "Online CUDA inference from point-in-time features, no order lookup.",
+        "operationId": "score_customer_score_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Features"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/events/bulk": {
+      "post": {
+        "summary": "Ingest Bulk",
+        "operationId": "ingest_bulk_events_bulk_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "items": {
+                  "$ref": "#/components/schemas/Event"
+                },
+                "type": "array",
+                "maxItems": 2000,
+                "minItems": 1,
+                "title": "Events"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/results": {
+      "get": {
+        "summary": "Показатели заказов и моделей",
+        "operationId": "results_results_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {}
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Event": {
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Event Id"
+          },
+          "uid": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+            "title": "Uid"
+          },
+          "event_time": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Event Time"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "view",
+              "cart",
+              "purchase",
+              "exposure",
+              "unsubscribe"
+            ],
+            "title": "Kind"
+          },
+          "product_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Product Id"
+          },
+          "amount": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Amount",
+            "default": 0
+          },
+          "version": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Version",
+            "default": "1"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "event_id",
+          "uid",
+          "event_time",
+          "kind"
+        ],
+        "title": "Event"
+      },
+      "Features": {
+        "properties": {
+          "recency": {
+            "type": "integer",
+            "maximum": 89.0,
+            "minimum": 0.0,
+            "title": "Recency"
+          },
+          "frequency": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Frequency"
+          },
+          "monetary": {
+            "type": "number",
+            "exclusiveMinimum": 0.0,
+            "title": "Monetary"
+          },
+          "units": {
+            "type": "integer",
+            "minimum": 1.0,
+            "title": "Units"
+          },
+          "span": {
+            "type": "integer",
+            "maximum": 89.0,
+            "minimum": 0.0,
+            "title": "Span"
+          },
+          "sp": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Sp"
+          },
+          "weekend": {
+            "type": "integer",
+            "enum": [
+              0,
+              1
+            ],
+            "title": "Weekend"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "recency",
+          "frequency",
+          "monetary",
+          "units",
+          "span",
+          "sp",
+          "weekend"
+        ],
+        "title": "Features",
+        "example": {
+          "recency": 82,
+          "frequency": 1,
+          "monetary": 129.9,
+          "units": 1,
+          "span": 0,
+          "sp": 1,
+          "weekend": 0
+        }
+      },
+      "HTTPValidationError": {
+        "properties": {
+          "detail": {
+            "items": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "type": "array",
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "title": "HTTPValidationError"
+      },
+      "Offer": {
+        "properties": {
+          "uid": {
+            "type": "string",
+            "title": "Uid"
+          },
+          "risk": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Risk"
+          },
+          "cate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cate"
+          },
+          "arm": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Arm"
+          },
+          "stock_verified": {
+            "type": "boolean",
+            "title": "Stock Verified"
+          },
+          "eligible": {
+            "type": "boolean",
+            "title": "Eligible"
+          },
+          "communicate": {
+            "type": "boolean",
+            "title": "Communicate"
+          },
+          "products": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Products"
+          },
+          "net_brl": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Brl"
+          },
+          "version": {
+            "type": "string",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "uid",
+          "risk",
+          "cate",
+          "arm",
+          "stock_verified",
+          "eligible",
+          "communicate",
+          "products",
+          "net_brl",
+          "version"
+        ],
+        "title": "Offer"
+      },
+      "ValidationError": {
+        "properties": {
+          "loc": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "integer"
+                }
+              ]
+            },
+            "type": "array",
+            "title": "Location"
+          },
+          "msg": {
+            "type": "string",
+            "title": "Message"
+          },
+          "type": {
+            "type": "string",
+            "title": "Error Type"
+          }
+        },
+        "type": "object",
+        "required": [
+          "loc",
+          "msg",
+          "type"
+        ],
+        "title": "ValidationError"
+      }
+    }
+  }
+}

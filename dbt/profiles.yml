@@ -1,0 +1,12 @@
+olist:
+  target: dev
+  outputs:
+    dev:
+      type: clickhouse
+      host: "{{ env_var('CH_HOST', 'clickhouse') }}"
+      port: "{{ env_var('CH_PORT', '8123') | int }}"
+      user: retail
+      password: "{{ env_var('CH_PASSWORD') }}"
+      schema: retail
+      secure: false
+      threads: 3

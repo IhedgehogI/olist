@@ -1,0 +1,65 @@
+{{- range $service := list "api" "grpc" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-{{ $service }}
+spec:
+  replicas: {{ $.Values.replicas }}
+  selector:
+    matchLabels: {app: {{ $.Release.Name }}-{{ $service }}}
+  template:
+    metadata:
+      labels: {app: {{ $.Release.Name }}-{{ $service }}}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001}
+      containers:
+        - name: {{ $service }}
+          image: {{ if eq $service "api" }}{{ $.Values.gpuImage | quote }}{{ else }}{{ $.Values.image | quote }}{{ end }}
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            - secretRef: {name: {{ $.Values.secret }}}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: ["ALL"]}
+          resources:
+            requests: {cpu: 200m, memory: 512Mi}
+            limits:
+              cpu: "2"
+              memory: 3Gi
+              {{- if eq $service "api" }}
+              nvidia.com/gpu: 1
+              {{- end }}
+          {{- if eq $service "api" }}
+          ports: [{name: http, containerPort: 8000}]
+          livenessProbe: {httpGet: {path: /health, port: http}, initialDelaySeconds: 20}
+          readinessProbe: {httpGet: {path: /ready, port: http}, initialDelaySeconds: 5}
+          {{- else }}
+          command: [python, -m, shop.grpc_server]
+          env: [{name: GRPC_BIND, value: "[::]:50051"}]
+          ports: [{name: grpc, containerPort: 50051}]
+          readinessProbe: {tcpSocket: {port: grpc}}
+          {{- end }}
+          volumeMounts:
+            - {name: data, mountPath: /app/data, readOnly: true}
+            - {name: log, mountPath: /app/data/logs}
+            - {name: reports, mountPath: /app/reports}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $.Values.claim }}}
+        - name: log
+          emptyDir: {}
+        - name: reports
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $.Release.Name }}-{{ $service }}
+spec:
+  type: ClusterIP
+  selector: {app: {{ $.Release.Name }}-{{ $service }}}
+  ports:
+    - port: {{ if eq $service "api" }}8000{{ else }}50051{{ end }}
+{{- end }}

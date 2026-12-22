@@ -1,0 +1,18 @@
+{
+  "metrics": {
+    "precision": 0.038181818181818185,
+    "recall": 0.38181818181818183,
+    "ndcg": 0.30249363017983094,
+    "map": 0.2788888888888889,
+    "coverage": 0.088134765625,
+    "diversity": 0.16767676767676762,
+    "n": 55,
+    "k": 10
+  },
+  "catalog": 4096,
+  "train_pairs": 1784,
+  "ranking_pairs": 105,
+  "verified_stock": false,
+  "candidates": 128,
+  "task": "next distinct item in basket, pre-stock"
+}

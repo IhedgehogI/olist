@@ -1,0 +1,5 @@
+image: olist-service:local
+gpuImage: olist-gpu:local
+replicas: 1
+claim: retail-data
+secret: retail-connections

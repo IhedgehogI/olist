@@ -1,0 +1,38 @@
+version: 2
+sources:
+  - name: retail
+    schema: retail
+    tables:
+      - name: daily
+      - name: monthly
+      - name: audience
+      - name: campaign
+      - name: inventory
+      - name: repeat_labels
+      - name: cohorts
+models:
+  - name: commerce
+    description: "Delivered order totals by day"
+    columns:
+      - name: day
+        tests: [unique, not_null]
+  - name: pilot
+    description: "Hillstrom randomized email experiment"
+    columns:
+      - name: segment
+        tests: [not_null]
+  - name: retention
+    description: "Share of a purchase cohort with delivered orders in a subsequent month"
+    columns:
+      - name: cohort
+        tests: [not_null]
+  - name: replenishment
+    description: "Target inventory with explicit unknown stocks"
+    columns:
+      - name: product_id
+        tests: [unique, not_null]
+  - name: observed_returns
+    description: "Customers placing another order within 30 days that was ultimately delivered"
+    columns:
+      - name: cutoff
+        tests: [unique, not_null]

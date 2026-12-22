@@ -1,0 +1,24 @@
+digraph er {
+  graph [rankdir=LR,bgcolor="#F7FAFC",pad=.28,nodesep=.29,ranksep=.66,fontname="DejaVu Sans",fontcolor="#163448",labelloc=t,labeljust=l,label="Olist   /   Ключи и связи\n ",fontsize=20];
+  node[shape=record,style="filled",fillcolor="#FFFFFF",color="#ABC4D3",fontname="DejaVu Sans",fontcolor="#153447",fontsize=11,margin=".18,.11"];
+  edge[fontname="DejaVu Sans",fontsize=9,color="#476983",fontcolor="#315574",arrowsize=.64];
+  campaign[label="{Hillstrom · без связи с Olist|segment, history, recency\lvisit, conversion, spend USD\l}"];
+  users[label="{Покупатель|customer_unique_id · uid}",fillcolor="#CCEFE7"];
+  customer[label="{customers|PK customer_id\luid, state, zip\l}"];
+  orders[label="{orders|PK order_id\lFK customer_id\lstatus, purchase_ts\l}",fillcolor="#DAE9F4"];
+  items[label="{order_items|PK order_id + order_item_id\lFK product_id, seller_id\lprice, freight_value\l}",fillcolor="#DAE9F4"];
+  products[label="{products|PK product_id\lcategory, weight\l}"];
+  sellers[label="{sellers|PK seller_id\lcity, state, zip\l}"];
+  payment[label="{payments|PK order_id + payment_sequential\ltype, installments, value\l}"];
+  review[label="{reviews|FK order_id\lreview_id, score\l}"];
+  categories[label="{translation|category\lcategory_english\l}"];
+  state[label="{product_state · WMS|PK product_id + valid_from\lstock, price\l}"];
+  events[label="{events|PK event_id\luid, time, kind, version\l}"];
+  features[label="{risk|uid + cutoff\lRFM, risk, label\l}"];
+  offer[label="{offers|uid + version\lrisk, CATE, arm, SKU[]\l}",fillcolor="#CCEFE7"];
+  feedback[label="{feedback|uid + version + arm\lassigned, last_purchase\l}"];
+  users -> customer [label="1 → N"];customer -> orders [label="1 → 1"];
+  orders -> items [label="1 → 0..N"];orders -> payment [label="1 → 0..N"];orders -> review [label="1 → 0..N"];
+  items -> products [label="N → 1"];items -> sellers [label="N → 1"];products -> categories [label="N → 0..1"];products -> state [label="1 → N"];
+  users -> events [label="1 → N",style=dashed];users -> features [label="1 → N"];features -> offer [label="срез"];events -> feedback [label="агрегация"];offer -> feedback [label="uid, version",style=dashed];
+}

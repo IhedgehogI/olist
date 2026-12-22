@@ -1,0 +1,10 @@
+{
+  "version": "c4db25cbee78b536",
+  "rest_grpc_match": true,
+  "online_batch_match": true,
+  "source": "Olist",
+  "purchase_lines": 110197,
+  "gmv_brl": "13221498.11",
+  "stock_verified": false,
+  "proposed_send": false
+}

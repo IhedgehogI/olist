@@ -1,0 +1,5 @@
+outs:
+- md5: a68a81291f53a14f4e29002629803ba3
+  size: 443070
+  hash: md5
+  path: data/hillstrom.csv.gz

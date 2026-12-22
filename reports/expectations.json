@@ -1,0 +1,6 @@
+{
+  "ExpectColumnValuesToNotBeNull": true,
+  "ExpectCompoundColumnsToBeUnique": true,
+  "ExpectColumnValuesToBeBetween": true,
+  "ExpectTableRowCountToBeBetween": true
+}

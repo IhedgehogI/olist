@@ -1,0 +1,9 @@
+syntax = "proto3";
+package retail;
+service Decision { rpc GetOffer (Query) returns (Offer); }
+message Query { string uid = 1; }
+message Offer {
+ string uid = 1; optional double risk = 2; optional double cate = 3;
+ optional int32 arm = 4; bool eligible = 5; bool communicate = 6;
+ repeated string products = 7; optional double net_brl = 8; string version = 9; bool stock_verified = 10;
+}

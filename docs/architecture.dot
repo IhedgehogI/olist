@@ -1,0 +1,16 @@
+digraph platform {
+  graph [bgcolor="#f7fafc", rankdir=TB, pad=.32, nodesep=.33,ranksep=.6, fontname="DejaVu Sans",fontcolor="#163448",labeljust=l,labelloc=t,label="Olist   /   Проектная архитектура\n ",fontsize=20];
+  node [shape=box,style="rounded,filled",color="#BCD0DD",fillcolor="#ffffff",margin=".22,.13",fontname="DejaVu Sans",fontsize=11,fontcolor="#142E43"];
+  edge [fontname="DejaVu Sans",fontsize=9,arrowsize=.65,color="#547085",fontcolor="#36516A"];
+  {rank=same; raw [label="Olist · 9 CSV\nDVC + SHA-256"]; api [label="События · REST\nВнутренний клиент"]; pg [label="PostgreSQL\nWAL → Debezium"]; kafka [label="Kafka\nretail.public.events"];}
+  api -> pg -> kafka;
+  {rank=same; bronze [label="Bronze · Parquet\nCSV и партии событий",fillcolor="#F6E6D7"];silver [label="Silver · PySpark + SQL\nПозиции и события",fillcolor="#E0ECF3"]; gold [label="Gold · MinIO / диск\nKPI, признаки, отклики",fillcolor="#FFEFBB"]; checks [label="Контракты\nGreat Expectations"];}
+  hill [label="Hillstrom · 64 000\nРандомизированный эксперимент"]; hill -> gpu [label=" uplift отдельно"]; hill -> gold;
+  raw -> bronze; kafka -> bronze [label=" offset после записи"]; bronze -> silver -> gold; silver -> checks [style=dashed];
+  {rank=same; airflow [label="Airflow · DAG\nзагрузка → обучение"]; feast [label="Feast\nParquet → Redis"]; warehouse [label="ClickHouse + dbt\nМодели и lineage"];bi [label="Superset\nПродажи и эксперимент"];}
+  gold -> warehouse -> bi; gold -> feast; checks -> airflow [style=dashed];
+  {rank=same; gpu [label="CUDA + OpenCL\nОтток · uplift · спрос · ранжирование",fillcolor="#D6F2ED",color="#79AEAA"]; control [label="Лимит BRL + остатки\nНазначение A/B"]; registry [label="MLflow + реестр\nПроверка и откат"];}
+  airflow -> gpu; feast -> gpu [label=" снимок"]; gpu -> control -> registry;
+  {rank=same; service [label="FastAPI + gRPC\nGPU /score · Redis /offers", fillcolor="#D6F2ED"];monitor [label="Prometheus · Grafana · Loki\nEvidently · алерты"]; exp [label="Показ → покупка\nОтклик кампании"];}
+  registry -> service; service -> monitor [style=dashed]; service -> exp; exp -> api [label=" события",color="#16776D",constraint=false];gpu -> monitor [style=dashed];
+}

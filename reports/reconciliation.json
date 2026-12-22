@@ -1,0 +1,10 @@
+{
+  "orders": 96478,
+  "gmv_brl": 13221498.11,
+  "unique_cdc_items": 110197,
+  "silver_items": 110197,
+  "hillstrom_participants": 64000,
+  "minio_cdc_objects": 722,
+  "minio_gold_match": true,
+  "connector": "RUNNING"
+}

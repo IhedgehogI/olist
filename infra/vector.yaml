@@ -1,0 +1,11 @@
+sources:
+  http:
+    type: file
+    include: [/var/log/retail/*.jsonl]
+sinks:
+  loki:
+    type: loki
+    inputs: [http]
+    endpoint: http://loki:3100
+    encoding: {codec: json}
+    labels: {app: offers}

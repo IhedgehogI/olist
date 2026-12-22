@@ -1,0 +1,17 @@
+.git
+.env
+.venv*
+data
+reports
+.dvc/cache
+**/__pycache__
+.pytest_cache
+.ruff_cache
+*.zip
+.tools
+mlruns/
+mlartifacts/
+dbt/target/
+dbt/logs/
+.dvc/tmp/
+.dvc/config.local
