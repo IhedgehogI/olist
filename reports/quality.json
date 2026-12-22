@@ -116,13 +116,13 @@
     "price_max": 6735.0
   },
   "statuses": {
+    "unavailable": 609,
+    "approved": 2,
+    "created": 5,
     "canceled": 625,
     "shipped": 1107,
-    "created": 5,
-    "approved": 2,
     "delivered": 96478,
     "invoiced": 314,
-    "processing": 301,
-    "unavailable": 609
+    "processing": 301
   }
 }

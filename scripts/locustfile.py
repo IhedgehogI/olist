@@ -1,15 +1,15 @@
 """Loopback load test against real, idempotent Olist purchase events."""
 
 import json
+import os
 import random
 from pathlib import Path
 
-from locust import HttpUser, between, task
+from locust import HttpUser, between, events, task
 
-rows = json.loads(Path("data/load_sample.json").read_text())
-
-
-features = json.loads(Path("data/load_features.json").read_text())
+directory = Path(os.environ["DATA_DIR"])
+rows = json.loads((directory / "events.json").read_text())
+features = json.loads((directory / "features.json").read_text())
 
 
 class Retail(HttpUser):
@@ -27,3 +27,17 @@ class Retail(HttpUser):
     @task(2)
     def score(self):
         self.client.post("/score", json=random.choice(features))
+
+
+@events.quitting.add_listener
+def save_totals(environment, **kwargs):
+    """The periodic CSV writer can miss the last requests before shutdown."""
+    stats = environment.stats.total
+    summary = {
+        "requests": stats.num_requests,
+        "failures": stats.num_failures,
+        "p50_ms": stats.get_response_time_percentile(0.50),
+        "p95_ms": stats.get_response_time_percentile(0.95),
+        "p99_ms": stats.get_response_time_percentile(0.99),
+    }
+    (directory / "summary.json").write_text(json.dumps(summary))

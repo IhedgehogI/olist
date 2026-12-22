@@ -1,6 +1,6 @@
 {
-  "initial": 5,
-  "rollback": 4,
-  "restored": 5,
+  "initial": 6,
+  "rollback": 5,
+  "restored": 6,
   "api_mlflow_match": true
 }

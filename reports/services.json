@@ -1,6 +1,6 @@
 {
-  "rest_version": "eca684f16afeb236",
-  "mlflow_version": 5,
+  "rest_version": "f1e131c4972ff018",
+  "mlflow_version": 6,
   "superset_charts": {
     "campaign": 4,
     "commerce": 4,
@@ -25,14 +25,14 @@
     {
       "dag": "retail_ingest",
       "state": "success",
-      "start_utc": "2026-12-22 10:06:32.235410",
-      "end_utc": "2026-12-22 10:08:03.368990"
+      "start_utc": "2026-12-22 13:35:47.277545",
+      "end_utc": "2026-12-22 13:37:02.797876"
     },
     {
       "dag": "retail_train",
       "state": "success",
-      "start_utc": "2026-12-22 10:08:03.331259",
-      "end_utc": "2026-12-22 10:11:15.834567"
+      "start_utc": "2026-12-22 13:37:03.571442",
+      "end_utc": "2026-12-22 13:39:40.833252"
     }
   ]
 }

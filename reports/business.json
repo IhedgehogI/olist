@@ -2,10 +2,10 @@
   "source": "Olist",
   "stock_verified": false,
   "local_experiment": false,
-  "version": "eca684f16afeb236",
+  "version": "f1e131c4972ff018",
   "sent": 0,
   "expected_net_brl": null,
   "promoted": true,
   "blockers": [],
-  "active_version": "eca684f16afeb236"
+  "active_version": "f1e131c4972ff018"
 }
